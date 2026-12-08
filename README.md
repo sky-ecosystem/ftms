@@ -40,7 +40,7 @@ Queues, capacity, the redeem fee, pausing, roles and configuration work as in `s
 - **Share value.** A share's reference value grows at the VSR. Its asset value is that reference value converted through the oracle at the current rate.
 - **Deposits.** Users queue an amount of the asset. When the request is filled, the amount is converted to shares at its reference value at that time. A request is filled immediately if `instantFill` is enabled, nothing is queued ahead of it and there is capacity. Until then, the depositor can cancel and get the same number of tokens back.
 - **Redemptions.** Users queue shares, and a redeem fee is burned from them upfront. When the request is filled, they receive the shares' asset value, rounded down.
-- **Capital.** The taker can take any of the asset the vault holds, including tokens backing pending deposits and cancellations, but not what the vault owes to claimants. It returns capital by transferring the asset back. Redemptions and cancellation payouts wait until there is enough.
+- **Capital.** The taker can take any of the asset the vault holds, including tokens backing pending deposits and cancellations, but not what the vault owes to claimants. It returns capital by transferring the asset back. Redemptions and cancellation payouts wait until there is enough. Pending deposits are valued only when filled, at the price at that time, and cancellations return the same number of tokens, so if the taker swaps those tokens for something else, it bears any rise in the asset's price until they are filled or paid out.
 - **Failed payouts.** A payout that can't be delivered is credited to its recipient as claimable, and paid out later with `claim`.
 - **Losses.** While the vault is paused, the loss manager can lower the total reference value of all shares by a given amount with `impair`.
 
@@ -49,6 +49,7 @@ Queues, capacity, the redeem fee, pausing, roles and configuration work as in `s
 **Asset**
 
 - Any standard ERC-20 token, including ones whose `transfer` returns no value (like USDT). Fee-on-transfer tokens, tokens with transfer hooks (e.g. ERC-777), and tokens whose balance can drop without the vault transferring them (e.g. rebasing tokens) are not supported.
+- Its price must not be movable by users, e.g. an ERC-4626 vault whose share price rises when assets are donated to it. Whoever raises the price while their deposit is pending makes filling or cancelling it cost the taker more than it got for those tokens, if it swapped them (see **Capital** under [Mechanics](#mechanics)).
 
 **Reference oracle** (if set)
 
