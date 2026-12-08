@@ -56,6 +56,31 @@ contract RequestDepositInstantFillDisabledTests is FTMSTests {
         assertGt(spPrime.balanceOf(user),         0);
     }
 
+    function test_requestDeposit_instantFillDisabled_skipsCancelledRequests() external {
+        for (uint256 i = 0; i < 3; i++) {
+            _requestDeposit(user, user, 1_000e6);
+        }
+
+        for (uint256 i = 0; i < 3; i++) {
+            ( , , , uint256 cancelledAssets ) = spPrime.getPendingDepositRequest(i);
+
+            vm.prank(user);
+            spPrime.requestDepositCancellation(i, user, cancelledAssets);
+        }
+
+        // The queue head stays at the first cancelled request.
+        assertEq(spPrime.processedDepositCount(),        0);
+        assertEq(spPrime.pendingDepositRequestsLength(), 3);
+
+        uint256 requestId = _requestDeposit(user, user, 1_000e6);
+
+        // The queue head jumps over them to the new request, which is not filled.
+        assertEq(requestId,                              3);
+        assertEq(spPrime.processedDepositCount(),        3);
+        assertEq(spPrime.pendingDepositRequestsLength(), 1);
+        assertEq(spPrime.totalSupply(),                  0);
+    }
+
 }
 
 contract RequestDepositTests is FTMSTests {

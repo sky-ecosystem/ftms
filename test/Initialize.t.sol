@@ -123,4 +123,61 @@ contract InitializeTests is TestBase {
         assertEq(vault.minRedeem(),              MINIMUM_REDEEM);
     }
 
+    /**********************************************************************************************/
+    /*** decimals                                                                               ***/
+    /**********************************************************************************************/
+
+    function test_initialize_decimals_noReferenceOracle() external {
+        address asset = _mockToken("asset", 18);
+
+        // The reference unit is the asset itself.
+        assertEq(_deploy(asset, address(0)).decimals(), 18);
+    }
+
+    function test_initialize_decimals_referenceOracle() external {
+        address asset  = _mockToken("asset",  18);
+        address oracle = _mockOracle(_mockToken("reference", 6));
+
+        // The reference unit is the oracle's asset, whatever the asset's decimals.
+        assertEq(_deploy(asset, oracle).decimals(), 6);
+    }
+
+    function test_initialize_decimals_referenceOracleWithoutAsset() external {
+        address asset  = _mockToken("asset", 6);
+        address oracle = makeAddr("oracle");
+
+        vm.etch(oracle, hex"00");
+
+        vm.expectRevert();
+        _deploy(asset, oracle);
+    }
+
+    function _deploy(address asset, address oracle) internal returns (IFTMS) {
+        vm.prank(deployer);
+
+        return FTMS(
+            address(new ERC1967Proxy(
+                address(implementation),
+                abi.encodeCall(
+                    IFTMS.initialize,
+                    (asset, oracle, true, "FTMS", "ftms", admin, 1, 1, 1)
+                )
+            ))
+        );
+    }
+
+    function _mockToken(string memory label, uint8 decimals) internal returns (address token) {
+        token = makeAddr(label);
+
+        vm.etch(token, hex"00");
+        vm.mockCall(token, abi.encodeWithSignature("decimals()"), abi.encode(decimals));
+    }
+
+    function _mockOracle(address referenceAsset) internal returns (address oracle) {
+        oracle = makeAddr("oracle");
+
+        vm.etch(oracle, hex"00");
+        vm.mockCall(oracle, abi.encodeWithSignature("asset()"), abi.encode(referenceAsset));
+    }
+
 }

@@ -424,7 +424,8 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
 
     /**
      * @notice Initializes the vault implementation with core configuration.
-     * @dev    Can only be called once. Sets the decimals from `asset_`, sets
+     * @dev    Can only be called once. Sets the decimals to those of the reference unit
+     *         (`referenceOracle_.asset()`, or `asset_` without an oracle), sets
      *         `chi`/`vsr`/`minVSR`/`maxVSR` to RAY, sets `rho` to `block.timestamp`, grants
      *         `DEFAULT_ADMIN_ROLE` to `admin_`, and sets the minimum deposit, deposit cancellation
      *         and redeem amounts. All minimums must be nonzero.
@@ -641,10 +642,11 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
      *         converted into shares.
      * @dev    Can only be called while the vault is not paused. `assets_` must be at least
      *         `minDeposit` and `recipient_` must be neither `address(0)` nor the vault. Updates the
-     *         rate accumulator (via `drip()`) before depositing. If `instantFill` is enabled and no
-     *         unfilled deposit requests are queued ahead, the request is filled immediately, up to
-     *         the available capacity, in which case the returned request may already be fully
-     *         filled. Otherwise it waits for `processPendingDeposits`.
+     *         rate accumulator (via `drip()`) before depositing. If no unfilled deposit requests
+     *         are queued ahead, the queue head moves to the request and, if `instantFill` is
+     *         enabled, the request is filled immediately, up to the available capacity, in which
+     *         case the returned request may already be fully filled. Otherwise it waits for
+     *         `processPendingDeposits`.
      * @param  assets_    The amount of assets to deposit [asset units]
      * @param  recipient_ The address to receive the minted shares
      * @param  referral_  The referral ID (16-bit) for tracking
@@ -662,8 +664,8 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
      *         `minDepositCancellation` and leave at least `minDeposit`, which the request keeps
      *         together with its position in the queue. `recipient_` must be neither `address(0)`
      *         nor the vault. Does not drip and does not touch the rest of the deposit queue: a
-     *         fully cancelled entry stays in place until `processPendingDeposits` or an instant
-     *         fill skips over it.
+     *         fully cancelled entry stays in place until `processPendingDeposits` or a later
+     *         deposit request skips over it.
      * @param  requestId_    The ID of the deposit request to cancel
      * @param  recipient_    The address to receive the assets when the cancellation is filled
      * @param  assets_       The amount of assets to cancel [asset units]

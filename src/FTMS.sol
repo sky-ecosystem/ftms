@@ -27,9 +27,11 @@ interface IERC1271 {
 
 // ERC-4626-shaped so that an ERC-4626 vault whose shares are the asset can be the oracle directly.
 // From the oracle's side, this vault's assets are its "shares" and the reference unit is its
-// "assets", so `convertToAssets` converts assets to reference value and `convertToShares` the
-// other way.
+// "assets", so `convertToAssets` converts assets to reference value, `convertToShares` the other
+// way, and `asset` returns the reference unit's token.
 interface IReferenceOracleLike {
+
+    function asset() external view returns (address asset);
 
     function convertToAssets(uint256 shares) external view returns (uint256 assets);
 
@@ -163,7 +165,9 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         instantFill     = instantFill_;
         name            = name_;
         symbol          = symbol_;
-        decimals        = IERC20Like(asset_).decimals();
+        decimals        = referenceOracle_ == address(0)
+            ? IERC20Like(asset_).decimals()
+            : IERC20Like(IReferenceOracleLike(referenceOracle_).asset()).decimals();
 
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
 
@@ -353,12 +357,13 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         emit Referral(referral_, requestId_, msg.sender, recipient_, assets_);
         emit DepositRequest(requestId_, msg.sender, recipient_, assets_);
 
-        // Fill immediately if `instantFill` is enabled and no unfilled request is ahead.
         // If `pendingDepositAssets == assets_` then the only deposit requests that can exist ahead
-        // of `requestId_` are empty/cancelled.
-        if (instantFill && pendingDepositAssets == assets_) {
+        // of `requestId_` are empty/cancelled, so the queue head can jump to `requestId_`, which is
+        // then filled immediately if `instantFill` is enabled.
+        if (pendingDepositAssets == assets_) {
             processedDepositCount = requestId_;
-            _processPendingDeposits(assets_, 1);
+
+            if (instantFill) _processPendingDeposits(assets_, 1);
         }
     }
 
@@ -1002,8 +1007,8 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
     }
 
     function _sendAssets(uint256 assets_, address recipient_) internal {
-        // Any recipient-specific reversion of the asset transfer that occurs as a result of a
-        // user-request is added to claimable funds to be handled asynchronously.
+        // Any reversion of the asset transfer is added to claimable funds to be handled
+        // asynchronously.
         if (!SafeERC20.trySafeTransfer(IERC20OZ(asset), recipient_, assets_)) {
             _incrementClaimableAssets(recipient_, assets_);
         }
