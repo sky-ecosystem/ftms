@@ -48,7 +48,7 @@ Queues, capacity, the redeem fee, pausing, roles and configuration work as in `s
 
 **Asset**
 
-- Any standard ERC-20 token, including ones whose `transfer` returns no value (like USDT). Fee-on-transfer tokens, tokens with transfer hooks (e.g. ERC-777), and tokens whose balance can drop without the vault transferring them (e.g. rebasing tokens) are not supported.
+- Any standard ERC-20 token, including ones whose `transfer` returns no value (like USDT). Without a reference oracle, it must implement `decimals()` (optional in ERC-20), as the vault takes its decimals from it. Fee-on-transfer tokens, tokens with transfer hooks (e.g. ERC-777), and tokens whose balance can drop without the vault transferring them (e.g. rebasing tokens) are not supported.
 - Its price must not be movable by users, e.g. an ERC-4626 vault whose share price rises when assets are donated to it. Whoever raises the price while their deposit is pending makes filling or cancelling it cost the taker more than it got for those tokens, if it swapped them (see **Capital** under [Mechanics](#mechanics)).
 
 **Reference oracle** (if set)
@@ -56,7 +56,7 @@ Queues, capacity, the redeem fee, pausing, roles and configuration work as in `s
 - **Its price must not be manipulable,** since deposits and redemptions are priced with it.
 - **A price that lags expected losses can be exploited,** see [Asset losses](#asset-losses).
 - **Both conversions use the same price and round down,** as the ERC-4626 standard requires. Otherwise a payout could exceed what the vault holds and break its accounting.
-- **It exposes `asset()`, the reference unit's token,** whose decimals the vault takes as its own (e.g. USDC for spUSDC).
+- **It exposes `asset()`, the reference unit's token,** which must implement `decimals()`, as the vault takes its decimals from it (e.g. USDC for spUSDC).
 - **It must not revert.** If it does, deposits and redemptions can't be processed. Deposit cancellations still work.
 
 ## Asset losses

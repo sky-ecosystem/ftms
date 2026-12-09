@@ -152,6 +152,33 @@ contract InitializeTests is TestBase {
         _deploy(asset, oracle);
     }
 
+    /**********************************************************************************************/
+    /*** asset is the vault                                                                     ***/
+    /**********************************************************************************************/
+
+    function test_initialize_assetIsVault_noReferenceOracle() external {
+        address expectedProxy = vm.computeCreateAddress(deployer, vm.getNonce(deployer));
+
+        // `decimals()` is called on the proxy before it has code.
+        vm.expectRevert();
+        _deploy(expectedProxy, address(0));
+    }
+
+    function test_initialize_assetIsVault_referenceOracle() external {
+        address user          = makeAddr("user");
+        address oracle        = _mockOracle(_mockToken("reference", 6));
+        address expectedProxy = vm.computeCreateAddress(deployer, vm.getNonce(deployer));
+
+        IFTMS vault = _deploy(expectedProxy, oracle);
+
+        assertEq(vault.asset(), address(vault));
+
+        // Pulling the asset is a transfer of the vault's own shares to itself, which is rejected.
+        vm.prank(user);
+        vm.expectRevert("FTMS/invalid-address");
+        vault.requestDeposit(1, user, 0);
+    }
+
     function _deploy(address asset, address oracle) internal returns (IFTMS) {
         vm.prank(deployer);
 
