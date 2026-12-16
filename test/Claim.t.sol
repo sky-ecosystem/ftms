@@ -9,7 +9,8 @@ import { IFTMS } from "../src/IFTMS.sol";
 
 contract ClaimTests is TestBase {
 
-    address internal user = makeAddr("user");
+    address internal caller = makeAddr("caller");
+    address internal user   = makeAddr("user");
 
     function setUp() public override virtual {
         super.setUp();
@@ -17,31 +18,63 @@ contract ClaimTests is TestBase {
         vm.label(user, "user");
     }
 
+    function _createClaimable() internal {
+        _setAccountStatus(user, IFTMS.AccountStatus.REGISTERED);
+
+        _requestDeposit(user, 1_000_000e6);
+        _requestDepositCancellation(user, 0, spUSDC.convertToShares(1_000_000e6));
+
+        _setAccountStatus(user, IFTMS.AccountStatus.FROZEN);
+
+        _processPendingDepositCancellations(1);
+
+        _setAccountStatus(user, IFTMS.AccountStatus.NONE);
+    }
+
+    function test_claim_callerFrozen() external {
+        _createClaimable();
+
+        _setAccountStatus(caller, IFTMS.AccountStatus.FROZEN);
+
+        vm.expectRevert(IFTMS.AccountFrozen.selector);
+        vm.prank(caller);
+        spPrime.claim(user);
+
+        _setAccountStatus(caller, IFTMS.AccountStatus.NONE);
+
+        vm.prank(caller);
+        spPrime.claim(user);
+    }
+
+    function test_claim_recipientFrozen() external {
+        _createClaimable();
+
+        _setAccountStatus(user, IFTMS.AccountStatus.FROZEN);
+
+        vm.expectRevert(IFTMS.AccountFrozen.selector);
+        vm.prank(caller);
+        spPrime.claim(user);
+
+        _setAccountStatus(user, IFTMS.AccountStatus.NONE);
+
+        vm.prank(caller);
+        spPrime.claim(user);
+    }
+
     function test_claim_nothingToClaim() external {
         vm.expectRevert(IFTMS.NothingToClaim.selector);
+        vm.prank(caller);
         spPrime.claim(user);
     }
 
     function test_claim_transferAmountExceedsBalanceBoundary() external {
-        _setCapacity(0);
-        _requestDeposit(user, 1_000_000e6);
-        _requestDepositCancellation(user, 0, spUSDC.convertToShares(1_000_000e6));
-
-        // Transferring to the recipient fails, so savings shares are kept in the vault as claimable
-        vm.mockCallRevert(
-            address(spUSDC),
-            abi.encodeWithSelector(IERC20.transfer.selector, user, spUSDC.convertToShares(1_000_000e6)),
-            ""
-        );
-
-        _processPendingDepositCancellations(1);
-
-        vm.clearMockedCalls();
+        _createClaimable();
 
         // spPrime has 1 less than claimable amount
         deal(address(spUSDC), address(spPrime), spUSDC.convertToShares(1_000_000e6) - 1);
 
         vm.expectRevert("SparkVault/insufficient-balance");
+        vm.prank(caller);
         spPrime.claim(user);
 
         // spPrime has the full claimable amount
@@ -50,44 +83,37 @@ contract ClaimTests is TestBase {
         vm.expectEmit(address(spPrime));
         emit IFTMS.Claim(user, spUSDC.convertToShares(1_000_000e6));
 
+        vm.prank(caller);
         spPrime.claim(user);
     }
 
     function test_claim_transferFails() external {
-        _setCapacity(0);
-        _requestDeposit(user, 1_000_000e6);
-        _requestDepositCancellation(user, 0, spUSDC.convertToShares(1_000_000e6));
+        _createClaimable();
 
-        // Transferring to the recipient fails, so savings shares are kept in the vault as claimable
+        // Owner is still unable to receive the savings shares (e.g. blacklisted)
         vm.mockCallRevert(
             address(spUSDC),
             abi.encodeWithSelector(IERC20.transfer.selector, user, spUSDC.convertToShares(1_000_000e6)),
             ""
         );
 
-        _processPendingDepositCancellations(1);
-
-        // Recipient is still unable to receive the savings shares (the mock is still active)
-
         vm.expectRevert(bytes(""));
+        vm.prank(caller);
         spPrime.claim(user);
     }
 
     function test_claim_fromDepositCancellation() external {
-        _setCapacity(0);
+        _setAccountStatus(user, IFTMS.AccountStatus.REGISTERED);
+
         _requestDeposit(user, 1_000_000e6);
         _requestDepositCancellation(user, 0, spUSDC.convertToShares(1_000_000e6));
 
-        vaultState.availableCapacityValue  = 0;
-        vaultState.availableLiquidValue   += 1_000_000e6 - 1;
+        vaultState.availableLiquidValue += 1_000_000e6 - 1;
 
-        vaultState.depositRequests.pendingShareValue = 0;
-        vaultState.depositRequests.length            = 1;
-        vaultState.depositRequests.processedCount    = 0;
+        vaultState.depositRequests.length += 1;
 
-        vaultState.depositCancellationRequests.pendingShareValue = 1_000_000e6 - 1;
-        vaultState.depositCancellationRequests.length            = 1;
-        vaultState.depositCancellationRequests.processedCount    = 0;
+        vaultState.depositCancellationRequests.pendingShareValue += 1_000_000e6 - 1;
+        vaultState.depositCancellationRequests.length            += 1;
 
         AccountBalances memory userBalances = AccountBalances({
             account           : user,
@@ -109,7 +135,7 @@ contract ClaimTests is TestBase {
         _assertAccountBalances(userBalances);
         _assertAccountBalances(vaultBalances);
 
-        // Transferring to the recipient fails, so savings shares are kept in the vault as claimable
+        // Transferring to the owner fails, so savings shares are kept in the vault as claimable
         vm.mockCallRevert(
             address(spUSDC),
             abi.encodeWithSelector(IERC20.transfer.selector, user, spUSDC.convertToShares(1_000_000e6)),
@@ -121,12 +147,12 @@ contract ClaimTests is TestBase {
 
         _processPendingDepositCancellations(1);
 
-        vaultState.totalClaimable        += 1_000_000e6 - 1;
-        vaultState.availableLiquidValue  -= 1_000_000e6 - 1;
+        vaultState.totalClaimable       += 1_000_000e6 - 1;
+        vaultState.availableLiquidValue -= 1_000_000e6 - 1;
 
-        vaultState.depositCancellationRequests.pendingShareValue = 0;
-        vaultState.depositCancellationRequests.length            = 0;
-        vaultState.depositCancellationRequests.processedCount    = 1;
+        vaultState.depositCancellationRequests.pendingShareValue  = 0;
+        vaultState.depositCancellationRequests.length            -= 1;
+        vaultState.depositCancellationRequests.processedCount    += 1;
 
         userBalances.claimableAssetsOf = 1_000_000e6 - 1;
 
@@ -143,6 +169,7 @@ contract ClaimTests is TestBase {
         vm.expectEmit(address(spPrime));
         emit IFTMS.Claim(user, spUSDC.convertToShares(1_000_000e6));
 
+        vm.prank(caller);
         spPrime.claim(user);
 
         vaultState.totalClaimable = 0;
@@ -158,20 +185,20 @@ contract ClaimTests is TestBase {
     }
 
     function test_claim_fromRedeem() external {
+        _setAccountStatus(user, IFTMS.AccountStatus.REGISTERED);
+
         _requestDeposit(user, 1_000_000e6);
+        _processPendingDeposits();
         _requestRedeem(user,  spPrime.convertReferenceValueToShares(500_000e6));
 
         vaultState.availableCapacityValue -= 1_000_000e6 - 1;
         vaultState.availableLiquidValue   += 1_000_000e6 - 1;
         vaultState.totalValue             += 1_000_000e6 - 1;
 
-        vaultState.depositRequests.pendingShareValue = 0;
-        vaultState.depositRequests.length            = 0;
-        vaultState.depositRequests.processedCount    = 1;
+        vaultState.depositRequests.processedCount += 1;
 
-        vaultState.redeemRequests.pendingShareValue = 500_000e6;
-        vaultState.redeemRequests.length            = 1;
-        vaultState.redeemRequests.processedCount    = 0;
+        vaultState.redeemRequests.pendingShareValue += 500_000e6;
+        vaultState.redeemRequests.length            += 1;
 
         AccountBalances memory userBalances = AccountBalances({
             account           : user,
@@ -193,7 +220,7 @@ contract ClaimTests is TestBase {
         _assertAccountBalances(userBalances);
         _assertAccountBalances(vaultBalances);
 
-        // Transferring to the recipient fails, so savings shares are kept in the vault as claimable
+        // Transferring to the owner fails, so savings shares are kept in the vault as claimable
         vm.mockCallRevert(
             address(spUSDC),
             abi.encodeWithSelector(IERC20.transfer.selector, user, spUSDC.convertToShares(500_000e6)),
@@ -210,9 +237,9 @@ contract ClaimTests is TestBase {
         vaultState.totalValue             -= 500_000e6;
         vaultState.totalClaimable         += 500_000e6 - 1;
 
-        vaultState.redeemRequests.pendingShareValue = 0;
-        vaultState.redeemRequests.length            = 0;
-        vaultState.redeemRequests.processedCount    = 1;
+        vaultState.redeemRequests.pendingShareValue  = 0;
+        vaultState.redeemRequests.length            -= 1;
+        vaultState.redeemRequests.processedCount    += 1;
 
         userBalances.claimableAssetsOf = 500_000e6 - 1;
 
@@ -229,6 +256,7 @@ contract ClaimTests is TestBase {
         vm.expectEmit(address(spPrime));
         emit IFTMS.Claim(user, spUSDC.convertToShares(500_000e6));
 
+        vm.prank(caller);
         spPrime.claim(user);
 
         vaultState.totalClaimable = 0;
@@ -247,7 +275,8 @@ contract ClaimTests is TestBase {
     function test_claim_claimableAssetsAreReserved() external {
         address other = makeAddr("other");
 
-        _setCapacity(0);
+        _setAccountStatus(user,  IFTMS.AccountStatus.REGISTERED);
+        _setAccountStatus(other, IFTMS.AccountStatus.REGISTERED);
 
         uint256 assets = spUSDC.convertToShares(1_000_000e6);
 

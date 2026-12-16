@@ -36,7 +36,6 @@ contract InitializeTests is TestBase {
                     (
                         address(spUSDC),
                         address(spUSDC),
-                        true,
                         "FTMS USDC",
                         "ftmsUSDC",
                         admin,
@@ -70,12 +69,12 @@ contract InitializeTests is TestBase {
 
     function test_initialize_alreadyInitialized() external {
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        spPrime.initialize(address(spUSDC), address(spUSDC), true, "FTMS USDC", "ftmsUSDC", admin, 1, 1, 1);
+        spPrime.initialize(address(spUSDC), address(spUSDC), "FTMS USDC", "ftmsUSDC", admin, 1, 1, 1);
     }
 
     function test_initialize_implementationDisabled() external {
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        implementation.initialize(address(spUSDC), address(spUSDC), true, "FTMS USDC", "ftmsUSDC", admin, 1, 1, 1);
+        implementation.initialize(address(spUSDC), address(spUSDC), "FTMS USDC", "ftmsUSDC", admin, 1, 1, 1);
     }
 
     function test_initialize() external {
@@ -105,7 +104,6 @@ contract InitializeTests is TestBase {
 
         assertEq(vault.asset(),           address(spUSDC));
         assertEq(vault.referenceOracle(), address(spUSDC));
-        assertEq(vault.instantFill(),     true);
         assertEq(vault.name(),            "FTMS USDC");
         assertEq(vault.symbol(),          "ftmsUSDC");
         assertEq(vault.decimals(),        6);
@@ -173,10 +171,16 @@ contract InitializeTests is TestBase {
 
         assertEq(vault.asset(), address(vault));
 
+        vm.prank(admin);
+        FTMS(address(vault)).grantRole(WARDEN_ROLE, warden);
+
+        vm.prank(warden);
+        vault.setAccountStatus(user, IFTMS.AccountStatus.REGISTERED);
+
         // Pulling the asset is a transfer of the vault's own shares to itself, which is rejected.
         vm.prank(user);
         vm.expectRevert("FTMS/invalid-address");
-        vault.requestDeposit(1, user, 0);
+        vault.requestDeposit(1, 0);
     }
 
     function _deploy(address asset, address oracle) internal returns (IFTMS) {
@@ -187,7 +191,7 @@ contract InitializeTests is TestBase {
                 address(implementation),
                 abi.encodeCall(
                     IFTMS.initialize,
-                    (asset, oracle, true, "FTMS", "ftms", admin, 1, 1, 1)
+                    (asset, oracle, "FTMS", "ftms", admin, 1, 1, 1)
                 )
             ))
         );

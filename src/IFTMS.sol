@@ -11,21 +11,46 @@ import { IERC20Permit }   from "../lib/oz/contracts/token/ERC20/extensions/IERC2
 interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
 
     /**********************************************************************************************/
+    /*** Enums                                                                                  ***/
+    /**********************************************************************************************/
+
+    /**
+     * @notice Represents the status of an account interacting with the vault.
+     * @param  NONE       Default status. Cannot call `requestDeposit`, `requestRedeem`, or
+     *                    `requestDepositCancellation` (as request owner), and cannot have pending
+     *                    deposits filled. Non-`FROZEN`, so can send or receive vault tokens and
+     *                    claim assets. Processed redemptions and cancellations credit
+     *                    `claimableAssetsOf` instead of transferring directly.
+     * @param  REGISTERED Allowed to call `requestDeposit`, `requestRedeem`, and
+     *                    `requestDepositCancellation` (as request owner), have pending deposits
+     *                    filled, and receive direct payouts when redemptions or cancellations are
+     *                    processed.
+     * @param  FROZEN     Blocked from `requestDeposit`, `requestRedeem`,
+     *                    `requestDepositCancellation` (as request owner), having pending deposits
+     *                    filled, sending, receiving, or executing vault token transfers, and
+     *                    claiming or having assets claimed for it. Processed redemptions and
+     *                    cancellations credit `claimableAssetsOf`.
+     */
+    enum AccountStatus {
+        NONE,
+        REGISTERED,
+        FROZEN
+    }
+
+    /**********************************************************************************************/
     /*** Structs                                                                                ***/
     /**********************************************************************************************/
 
     /**
      * @notice Represents a request in one of the vault's queues.
-     * @param  owner     The address that created the request and can update its recipient or, for
-     *                   deposit requests, cancel it.
-     * @param  recipient The address that receives the proceeds when the request is filled.
+     * @param  owner     The owner of the request (who receives the proceeds when filled) and, for
+     *                   deposit requests, can cancel it while `REGISTERED`.
      * @param  timestamp The timestamp of the request [unix epoch time].
      * @param  amount    The unfilled amount of the request, assets for deposit and deposit
      *                   cancellation requests, vault shares for redeem requests.
      */
     struct Request {
         address owner;
-        address recipient;
         uint64  timestamp;
         uint256 amount;
     }
@@ -35,6 +60,18 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     /**********************************************************************************************/
 
     /**
+     * @notice Emitted when an account's status is updated.
+     * @param  caller  The address that updated the account status
+     * @param  account The address whose status was updated
+     * @param  status  The new status of `account`
+     */
+    event AccountStatusSet(
+        address       indexed caller,
+        address       indexed account,
+        AccountStatus         status
+    );
+
+    /**
      * @notice Emitted when the maximum capacity is updated.
      * @param  caller   The address that updated the maximum capacity
      * @param  capacity The new maximum capacity [share units]
@@ -42,33 +79,31 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     event CapacitySet(address indexed caller, uint256 capacity);
 
     /**
-     * @notice Emitted when claimable assets are transferred to their recipient.
-     * @param  recipient The address receiving the assets
-     * @param  assets    The amount of assets transferred [asset units]
+     * @notice Emitted when an owner's claimable assets are transferred to them.
+     * @param  owner  The address receiving the assets
+     * @param  assets The amount of assets transferred [asset units]
      */
-    event Claim(address indexed recipient, uint256 assets);
+    event Claim(address indexed owner, uint256 assets);
 
     /**
-     * @notice Emitted when assets that could not be sent to a recipient are credited to them as
+     * @notice Emitted when assets that could not be sent to an owner are credited to them as
      *         claimable assets.
-     * @param  recipient The address credited with the claimable assets
-     * @param  increase  The amount of claimable assets credited [asset units]
+     * @param  owner    The address credited with the claimable assets
+     * @param  increase The amount of claimable assets credited [asset units]
      */
-    event ClaimableAssetsIncreased(address indexed recipient, uint256 increase);
+    event ClaimableAssetsIncreased(address indexed owner, uint256 increase);
 
     /**
      * @notice Emitted when a deposit request is filled, fully or partially.
      * @param  requestId      The ID of the deposit request
-     * @param  owner          The owner of the deposit request
-     * @param  recipient      The address receiving the minted shares
+     * @param  owner          The owner of the deposit request receiving the minted shares
      * @param  assetsConsumed The amount of assets filled [asset units]
      * @param  referenceValue The reference value of the filled assets [reference units]
-     * @param  sharesMinted   The amount of vault shares minted to the recipient [share units]
+     * @param  sharesMinted   The amount of vault shares minted to the owner [share units]
      */
     event Deposit(
         uint256 indexed requestId,
         address indexed owner,
-        address indexed recipient,
         uint256         assetsConsumed,
         uint256         referenceValue,
         uint256         sharesMinted
@@ -77,63 +112,49 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     /**
      * @notice Emitted when a deposit cancellation request is filled, fully or partially.
      * @param  requestId      The ID of the deposit cancellation request
-     * @param  owner          The owner of the deposit cancellation request
-     * @param  recipient      The address receiving the assets
-     * @param  assetsReceived The amount of assets sent to, or made claimable by, the recipient
+     * @param  owner          The owner of the deposit cancellation request receiving the assets
+     * @param  assetsReceived The amount of assets sent to, or made claimable by, the owner
      *                        [asset units]
      */
     event DepositCancellation(
         uint256 indexed requestId,
         address indexed owner,
-        address indexed recipient,
         uint256         assetsReceived
     );
 
     /**
-     * @notice Emitted when the recipient of a deposit cancellation request is updated.
-     * @param  requestId The ID of the deposit cancellation request
-     * @param  recipient The new recipient of the request
-     */
-    event DepositCancellationRecipientUpdated(uint256 indexed requestId, address indexed recipient);
-
-    /**
      * @notice Emitted when assets of a deposit request are cancelled, fully or partially, and
      *         moved to the deposit cancellation queue.
+     * @param  caller           The address that requested the deposit cancellation
      * @param  depositRequestId The ID of the deposit request
      * @param  cancelRequestId  The ID of the new deposit cancellation request
-     * @param  recipient        The address to receive the assets when the cancellation is filled
+     * @param  owner            The owner of the deposit request to receive the assets when the
+     *                          cancellation is filled
      * @param  assetsCancelled  The amount of assets cancelled [asset units]
      */
     event DepositCancellationRequest(
+        address indexed caller,
         uint256 indexed depositRequestId,
         uint256 indexed cancelRequestId,
-        address indexed recipient,
+        address         owner,
         uint256         assetsCancelled
     );
 
     /**
-     * @notice Emitted when the recipient of a deposit request is updated.
-     * @param  requestId The ID of the deposit request
-     * @param  recipient The new recipient of the request
-     */
-    event DepositRecipientUpdated(uint256 indexed requestId, address indexed recipient);
-
-    /**
      * @notice Emitted when a deposit is requested.
      * @param  requestId       The ID of the deposit request
-     * @param  owner           The address that created the request
-     * @param  recipient       The address to receive the shares when the request is filled
+     * @param  owner           The address that created the request and receives the shares when
+     *                         filled
      * @param  assetsDeposited The amount of assets deposited [asset units]
      */
     event DepositRequest(
         uint256 indexed requestId,
         address indexed owner,
-        address indexed recipient,
         uint256         assetsDeposited
     );
 
     /**
-     * @notice Emitted every time `drip()` is called at a new `rho`.
+     * @notice Emitted during initialization and every time `drip()` is called at a new `rho`.
      * @param  chi  The new rate accumulator value after the drip operation [ray]
      * @param  diff The difference in total reference value due to the rate accumulation
      *              [reference units]
@@ -213,16 +234,14 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     /**
      * @notice Emitted when a redeem request is filled, fully or partially.
      * @param  requestId      The ID of the redeem request
-     * @param  owner          The owner of the redeem request
-     * @param  recipient      The address receiving the assets
+     * @param  owner          The owner of the redeem request receiving the assets
      * @param  sharesBurned   The amount of vault shares burned [share units]
-     * @param  assetsReceived The amount of assets sent to, or made claimable by, the recipient
+     * @param  assetsReceived The amount of assets sent to, or made claimable by, the owner
      *                        [asset units]
      */
     event Redeem(
         uint256 indexed requestId,
         address indexed owner,
-        address indexed recipient,
         uint256         sharesBurned,
         uint256         assetsReceived
     );
@@ -235,17 +254,10 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     event RedeemFeeRateSet(address indexed caller, uint256 fee);
 
     /**
-     * @notice Emitted when the recipient of a redeem request is updated.
-     * @param  requestId The ID of the redeem request
-     * @param  recipient The new recipient of the request
-     */
-    event RedeemRecipientUpdated(uint256 indexed requestId, address indexed recipient);
-
-    /**
      * @notice Emitted when a redemption is requested.
      * @param  requestId       The ID of the redeem request
-     * @param  owner           The address that created the request
-     * @param  recipient       The address to receive the assets when the request is filled
+     * @param  owner           The address that created the request and receives the assets when
+     *                         filled
      * @param  sharesToBurn    The amount of vault shares transferred in, including the fee
      *                         [share units]
      * @param  feeSharesBurned The amount of vault shares burned as the redeem fee [share units]
@@ -253,7 +265,6 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     event RedeemRequest(
         uint256 indexed requestId,
         address indexed owner,
-        address indexed recipient,
         uint256         sharesToBurn,
         uint256         feeSharesBurned
     );
@@ -262,17 +273,22 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
      * @notice Emitted when a deposit is requested with referral tracking.
      * @param  referral  The referral ID (16-bit) used for tracking user acquisition
      * @param  requestId The ID of the deposit request
-     * @param  owner     The address that created the request
-     * @param  recipient The address to receive the shares when the request is filled
+     * @param  owner     The address that created the request and receives the shares when filled
      * @param  assets    The amount of assets deposited [asset units]
      */
     event Referral(
         uint16  indexed referral,
         uint256 indexed requestId,
         address         owner,
-        address         recipient,
         uint256         assets
     );
+
+    /**
+     * @notice Emitted when a registration is requested.
+     * @param  caller  The address that requested registration
+     * @param  account The address to register
+     */
+    event RegistrationRequest(address indexed caller, address indexed account);
 
     /**
      * @notice Emitted when assets are withdrawn from the vault by accounts with `TAKER_ROLE`.
@@ -314,11 +330,17 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     /*** Custom Errors                                                                          ***/
     /**********************************************************************************************/
 
+    /// @notice Thrown when an account has `FROZEN` status.
+    error AccountFrozen();
+
+    /// @notice Thrown when an account does not have `REGISTERED` status.
+    error AccountNotRegistered();
+
     /// @notice Thrown when the deposit amount is below the minimum deposit.
     error BelowMinDeposit();
 
     /**
-     * @notice Thrown when the deposit cancellation amount is below the minimum deposit
+     * @notice Thrown when the partial deposit cancellation amount is below the minimum deposit
      *         cancellation.
      */
     error BelowMinDepositCancellation();
@@ -337,6 +359,9 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
 
     /// @notice Thrown when taking more assets than the vault holds, excluding claimable ones.
     error InsufficientAssets();
+
+    /// @notice Thrown when an address is either zero or the vault itself.
+    error InvalidAddress();
 
     /**
      * @notice Thrown when a request ID is past the end of the queue or, in the single-request
@@ -370,7 +395,7 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
      */
     error NoRequest();
 
-    /// @notice Thrown when the recipient has no claimable assets.
+    /// @notice Thrown when the account has no claimable assets.
     error NothingToClaim();
 
     /// @notice Thrown when the caller is not the owner of the request.
@@ -378,12 +403,6 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
 
     /// @notice Thrown when cancelling more assets than the deposit request has.
     error AssetsTooHigh();
-
-    /**
-     * @notice Thrown when a partial deposit cancellation would leave less than the minimum
-     *         deposit.
-     */
-    error RemainderBelowMinDeposit();
 
     /// @notice Thrown when a requested range of requests starts after the end of the queue.
     error StartIdTooLarge();
@@ -393,9 +412,6 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
      *         pending request.
      */
     error StartIdTooSmall();
-
-    /// @notice Thrown when the recipient is the vault itself.
-    error VaultIsRecipient();
 
     /// @notice Thrown when the VSR is above the maximum allowed bound.
     error VSRTooHigh();
@@ -415,9 +431,6 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     /// @notice Thrown when the minimum redeem is set to zero.
     error ZeroMinRedeem();
 
-    /// @notice Thrown when the recipient is `address(0)`.
-    error ZeroRecipient();
-
     /**********************************************************************************************/
     /*** Initialization and upgradeability                                                      ***/
     /**********************************************************************************************/
@@ -433,22 +446,19 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
      * @param  referenceOracle_        The address converting assets to and from their reference
      *                                 value, which `chi` is denominated in. `address(0)` values
      *                                 one asset unit at one reference unit
-     * @param  instantFill_            Whether a deposit request with no unfilled requests ahead
-     *                                 of it is filled immediately
      * @param  name_                   The name of the vault token
      * @param  symbol_                 The symbol of the vault token
      * @param  admin_                  The address to be granted the admin role
      * @param  minDeposit_             The minimum amount of assets for a deposit request
      *                                 [asset units]
-     * @param  minDepositCancellation_ The minimum amount of assets for a deposit cancellation
-     *                                 request [asset units]
+     * @param  minDepositCancellation_ The minimum amount of assets for a partial deposit
+     *                                 cancellation request [asset units]
      * @param  minRedeem_              The minimum amount of shares for a redeem request
      *                                 [share units]
      */
     function initialize(
         address        asset_,
         address        referenceOracle_,
-        bool           instantFill_,
         string  memory name_,
         string  memory symbol_,
         address        admin_,
@@ -516,7 +526,8 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
      *         `chi = (totalReferenceValue() - referenceValue_) * RAY / totalSupply`
      *         `referenceValue_` must be nonzero and at most `totalReferenceValue()`. Reverts if
      *         `totalSupply` is zero. Impairing the full `totalReferenceValue()` sets `chi` to zero,
-     *         after which every conversion reverts.
+     *         after which converting to shares (and operations that depend on it, such as deposit
+     *         and redeem processing) reverts.
      *         This is a HIGHLY SENSITIVE AND NON-REVERSIBLE ACTION, and a large enough impairment
      *         can brick the vault, requiring a contract upgrade to undo, so it must be taken with
      *         extreme care.
@@ -536,6 +547,20 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
      * @param  assets_ The amount of assets to withdraw [asset units]
      */
     function take(uint256 assets_) external;
+
+    /**********************************************************************************************/
+    /*** Warden external functions                                                              ***/
+    /**********************************************************************************************/
+
+    /**
+     * @notice Sets the status of `account_`.
+     * @dev    This function can only be called by accounts with `WARDEN_ROLE`.
+     *         Any address other than the zero address or the vault itself can be set to `NONE`,
+     *         `REGISTERED`, or `FROZEN`.
+     * @param  account_ The address whose status is being updated
+     * @param  status_  The new status for `account_`
+     */
+    function setAccountStatus(address account_, AccountStatus status_) external;
 
     /**********************************************************************************************/
     /*** Operator external functions                                                            ***/
@@ -562,10 +587,13 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     function setVSR(uint256 vsr_) external;
 
     /**
-     * @notice Fills pending deposit requests in queue order, minting shares to their recipients.
+     * @notice Fills pending deposit requests in queue order, minting shares to their owners.
      * @dev    This function can only be called by accounts with `OPERATOR_ROLE` while the vault is
-     *         not paused. Processing is limited by `maxAssets_`, `maxRequests_`, and the available
-     *         capacity. The last processed request may be partially filled.
+     *         not paused. Calls `drip()` before processing. Processing is limited by `maxAssets_`,
+     *         `maxRequests_`, and the available capacity. Fully cancelled entries are skipped even
+     *         when `maxAssets_` or available capacity is zero. Reverts with `AccountNotRegistered`
+     *         if a visited non-cancelled request's owner does not have `REGISTERED` status. The
+     *         last processed request may be partially filled.
      * @param  maxAssets_   The maximum amount of assets to process [asset units]
      * @param  maxRequests_ The maximum number of queue entries to visit, counting fully cancelled
      *                      ones
@@ -574,11 +602,12 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
 
     /**
      * @notice Fills pending deposit cancellation requests in queue order, sending their assets to
-     *         their recipients.
+     *         their owners.
      * @dev    This function can only be called by accounts with `OPERATOR_ROLE`, including while
      *         the vault is paused. Processing is limited by `maxAssets_`, `maxRequests_`, and the
-     *         available liquid assets. The last processed request may be partially filled. Assets
-     *         that cannot be sent to a recipient are credited as claimable assets.
+     *         available liquid assets. The last processed request may be partially filled. For
+     *         owners that are not `REGISTERED`, or when sending assets to an owner fails, assets
+     *         are credited as claimable assets.
      * @param  maxAssets_   The maximum amount of assets to process [asset units]
      * @param  maxRequests_ The maximum number of queue entries to visit
      */
@@ -587,13 +616,14 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
 
     /**
      * @notice Fills pending redeem requests in queue order, burning their shares and sending
-     *         assets to their recipients.
+     *         assets to their owners.
      * @dev    This function can only be called by accounts with `OPERATOR_ROLE` while the vault is
      *         not paused. Processing is limited by `maxShares_`, `maxRequests_`, and the available
      *         liquid assets, which are re-checked before each request. The last processed request
      *         may be partially filled. The burned vault shares are converted to assets rounding
-     *         down, which are then sent, so rounding stays with the vault. Assets that cannot be
-     *         sent to a recipient are credited as claimable assets.
+     *         down, which are then sent, so rounding stays with the vault. For owners that are not
+     *         `REGISTERED`, or when sending assets to an owner fails, assets are credited as
+     *         claimable assets.
      * @param  maxShares_   The maximum amount of vault shares to process [share units]
      * @param  maxRequests_ The maximum number of queue entries to visit
      */
@@ -638,103 +668,73 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     /**********************************************************************************************/
 
     /**
+     * @notice Requests to register an account with the vault.
+     * @dev    Permissionless (callable regardless of account status or pause state). Only emits
+     *         `RegistrationRequest` and does not modify `accountStatusOf`.
+     * @param  account_ The account to register
+     */
+    function requestRegistration(address account_) external;
+
+    /**
      * @notice Requests a deposit of assets, which are transferred to the vault and queued to be
-     *         converted into shares.
-     * @dev    Can only be called while the vault is not paused. `assets_` must be at least
-     *         `minDeposit` and `recipient_` must be neither `address(0)` nor the vault. Updates the
-     *         rate accumulator (via `drip()`) before depositing. If no unfilled deposit requests
-     *         are queued ahead, the queue head moves to the request and, if `instantFill` is
-     *         enabled, the request is filled immediately, up to the available capacity, in which
-     *         case the returned request may already be fully filled. Otherwise it waits for
-     *         `processPendingDeposits`.
+     *         converted into shares for the caller (`owner`).
+     * @dev    Can only be called by an account with `REGISTERED` status while the vault is not
+     *         paused. `assets_` must be at least `minDeposit`. Queues the request in the deposit
+     *         queue to be processed later by `processPendingDeposits`.
      * @param  assets_    The amount of assets to deposit [asset units]
-     * @param  recipient_ The address to receive the minted shares
      * @param  referral_  The referral ID (16-bit) for tracking
      * @return requestId_ The ID of the deposit request
      */
-    function requestDeposit(uint256 assets_, address recipient_, uint16 referral_)
+    function requestDeposit(uint256 assets_, uint16 referral_)
         external
         returns (uint256 requestId_);
 
     /**
-     * @notice Cancels `assets_` of a deposit request and queues them to be sent to `recipient_`.
-     * @dev    Can only be called by the owner of the request, including while the vault is paused.
-     *         `assets_` must be at most the unfilled assets of the request. A full cancellation
-     *         removes the deposit request. A partial one must cancel at least
-     *         `minDepositCancellation` and leave at least `minDeposit`, which the request keeps
-     *         together with its position in the queue. `recipient_` must be neither `address(0)`
-     *         nor the vault. Does not drip and does not touch the rest of the deposit queue: a
-     *         fully cancelled entry stays in place until `processPendingDeposits` or a later
-     *         deposit request skips over it.
+     * @notice Cancels `assets_` of a deposit request and queues them to be sent to the request's
+     *         owner.
+     * @dev    Can be called while the vault is paused. Can be called by the request's `owner` if
+     *         they have `REGISTERED` status, or by `OPERATOR_ROLE` regardless of the `owner`'s
+     *         status. `assets_` must be at least `minDepositCancellation` (for a partial
+     *         cancellation request) and at most the unfilled assets of the request. If all of them
+     *         are cancelled the deposit request is removed, otherwise it keeps the rest and its
+     *         position in the queue. Does not drip and does not touch the rest of the deposit
+     *         queue: a fully cancelled entry stays in place until `processPendingDeposits` skips
+     *         over it.
      * @param  requestId_    The ID of the deposit request to cancel
-     * @param  recipient_    The address to receive the assets when the cancellation is filled
      * @param  assets_       The amount of assets to cancel [asset units]
      * @return newRequestId_ The ID of the deposit cancellation request
      */
-    function requestDepositCancellation(
-        uint256 requestId_,
-        address recipient_,
-        uint256 assets_
-    ) external returns (uint256 newRequestId_);
+    function requestDepositCancellation(uint256 requestId_, uint256 assets_)
+        external
+        returns (uint256 newRequestId_);
 
     /**
      * @notice Requests a redemption of shares, which are transferred to the vault and queued to be
-     *         paid out in assets.
-     * @dev    Can only be called while the vault is not paused. `shares_` must be at least
-     *         `minRedeem`, checked before the fee is deducted, and `recipient_` must be neither
-     *         `address(0)` nor the vault. Updates the rate accumulator (via `drip()`) before
-     *         transferring. The redeem fee is burned upfront from `shares_`, rounding up, and the
-     *         remaining shares are queued.
+     *         paid out in assets to the caller (`owner`).
+     * @dev    Can only be called by an account with `REGISTERED` status while the vault is not
+     *         paused. `shares_` must be at least `minRedeem`, checked before the fee is deducted.
+     *         Updates the rate accumulator (via `drip()`) before transferring. The redeem fee is
+     *         burned upfront from `shares_`, rounding up, and the remaining shares are queued.
      * @param  shares_    The amount of shares to redeem, including the fee [share units]
-     * @param  recipient_ The address to receive the assets when the request is filled
      * @return requestId_ The ID of the redeem request
      */
-    function requestRedeem(uint256 shares_, address recipient_)
-        external
-        returns (uint256 requestId_);
-
-    /**********************************************************************************************/
-    /*** Request update functions                                                               ***/
-    /**********************************************************************************************/
-
-    /**
-     * @notice Updates the recipient of a deposit request.
-     * @dev    Can only be called by the owner of the request.
-     * @param  requestId_ The ID of the deposit request
-     * @param  recipient_ The new address to receive the shares when the request is filled
-     */
-    function updateDepositRecipient(uint256 requestId_, address recipient_) external;
-
-    /**
-     * @notice Updates the recipient of a deposit cancellation request.
-     * @dev    Can only be called by the owner of the request.
-     * @param  requestId_ The ID of the deposit cancellation request
-     * @param  recipient_ The new address to receive the assets when the request is filled
-     */
-    function updateDepositCancellationRecipient(uint256 requestId_, address recipient_) external;
-
-    /**
-     * @notice Updates the recipient of a redeem request.
-     * @dev    Can only be called by the owner of the request.
-     * @param  requestId_ The ID of the redeem request
-     * @param  recipient_ The new address to receive the assets when the request is filled
-     */
-    function updateRedeemRecipient(uint256 requestId_, address recipient_) external;
+    function requestRedeem(uint256 shares_) external returns (uint256 requestId_);
 
     /**********************************************************************************************/
     /*** Claim functions                                                                        ***/
     /**********************************************************************************************/
 
     /**
-     * @notice Transfers all claimable assets of `recipient_` to `recipient_`.
-     * @dev    Permissionless, assets always go to `recipient_`.
-     *         Reverts if the recipient has nothing to claim or the asset transfer fails.
+     * @notice Transfers all claimable assets of `owner_` to `owner_`.
+     * @dev    Permissionless for non-`FROZEN` accounts; assets always go to `owner_`.
+     *         Reverts if either the caller or `owner_` has `FROZEN` status, if `owner_`
+     *         has nothing to claim, or if the asset transfer fails.
      *         Claimable assets cannot be redirected to another address and there is no admin sweep,
-     *         so assets of a recipient that can never receive are only recoverable via an upgrade.
-     * @param  recipient_ The address whose claimable assets are transferred to it
-     * @return assets_    The amount of assets transferred [asset units]
+     *         so assets of an `owner_` that can never receive are only recoverable via an upgrade.
+     * @param  owner_  The address whose claimable assets are transferred to it
+     * @return assets_ The amount of assets transferred [asset units]
      */
-    function claim(address recipient_) external returns (uint256 assets_);
+    function claim(address owner_) external returns (uint256 assets_);
 
     /**********************************************************************************************/
     /*** EIP712 external mutating functions                                                     ***/
@@ -786,8 +786,8 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     function MAX_VSR() external view returns (uint256);
 
     /**
-     * @notice Returns the identifier of the role that can process the request queues, set VSR, and
-     *         set capacity.
+     * @notice Returns the identifier of the role that can cancel deposits, process the request
+     *         queues, set VSR, and set capacity.
      */
     function OPERATOR_ROLE() external view returns (bytes32);
 
@@ -809,6 +809,9 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     /// @notice Returns the identifier of the role that can unpause the vault.
     function UNPAUSER_ROLE() external view returns (bytes32);
 
+    /// @notice Returns the identifier of the role that can manage account statuses.
+    function WARDEN_ROLE() external view returns (bytes32);
+
     /// @notice Returns the precision multiplier representing 1.0 (1e18).
     function WAD() external view returns (uint256);
 
@@ -828,10 +831,6 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     /// @notice Returns the address converting assets to and from their reference value, which
     ///         `chi` is denominated in. `address(0)` values one asset unit at one reference unit.
     function referenceOracle() external view returns (address);
-
-    /// @notice Returns whether a deposit request with no unfilled requests ahead of it is filled
-    ///         immediately. Set at initialization.
-    function instantFill() external view returns (bool);
 
     /// @notice Returns whether the vault is paused.
     function paused() external view returns (bool);
@@ -899,7 +898,10 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     /// @notice Returns the total vault shares in the redeem queue [share units].
     function pendingRedeemShares() external view returns (uint256);
 
-    /// @notice Returns the number of fully processed (or cancelled) deposit requests.
+    /**
+     * @notice Returns the index of the deposit queue head. Fully cancelled requests are counted
+     *         only after `processPendingDeposits` skips over them.
+     */
     function processedDepositCount() external view returns (uint256);
 
     /// @notice Returns the number of fully processed deposit cancellation requests.
@@ -915,7 +917,11 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     /*** Request getter functions                                                               ***/
     /**********************************************************************************************/
 
-    /// @notice Gets the number of pending deposit requests that have not yet been processed.
+    /**
+     * @notice Gets the number of deposit queue entries at or after the head. Includes fully
+     *         cancelled entries that `processPendingDeposits` has not yet skipped over; use
+     *         `pendingDepositAssets` to check whether active deposits are waiting.
+     */
     function pendingDepositRequestsLength() external view returns (uint256);
 
     /**
@@ -923,15 +929,14 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
      * @dev    Reverts if `requestId_` is before the first unprocessed pending request or does not
      *         exist. A fully cancelled request still in the queue is returned with a zero amount.
      * @param  requestId_ The ID of the deposit request
-     * @return owner_     The owner of the request
-     * @return recipient_ The address to receive the shares when the request is filled
+     * @return owner_     The owner of the request (receives the shares when filled)
      * @return timestamp_ The timestamp of the request [unix epoch time]
      * @return assets_    The unfilled assets of the request [asset units]
      */
     function getPendingDepositRequest(uint256 requestId_)
         external
         view
-        returns (address owner_, address recipient_, uint64 timestamp_, uint256 assets_);
+        returns (address owner_, uint64 timestamp_, uint256 assets_);
 
     /**
      * @notice Returns the deposit requests from the first unprocessed pending request to the end of
@@ -968,15 +973,14 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
      * @dev    Reverts if `requestId_` is before the first unprocessed pending request or does not
      *         exist.
      * @param  requestId_ The ID of the deposit cancellation request
-     * @return owner_     The owner of the request
-     * @return recipient_ The address to receive the assets when the request is filled
+     * @return owner_     The owner of the request (receives the assets when filled)
      * @return timestamp_ The timestamp of the request [unix epoch time]
      * @return assets_    The unfilled assets of the request [asset units]
      */
     function getPendingDepositCancellationRequest(uint256 requestId_)
         external
         view
-        returns (address owner_, address recipient_, uint64 timestamp_, uint256 assets_);
+        returns (address owner_, uint64 timestamp_, uint256 assets_);
 
     /**
      * @notice Returns the deposit cancellation requests from the first unprocessed pending request
@@ -1012,15 +1016,14 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
      * @dev    Reverts if `requestId_` is before the first unprocessed pending request or does not
      *         exist.
      * @param  requestId_ The ID of the redeem request
-     * @return owner_     The owner of the request
-     * @return recipient_ The address to receive the assets when the request is filled
+     * @return owner_     The owner of the request (receives the assets when filled)
      * @return timestamp_ The timestamp of the request [unix epoch time]
      * @return shares_    The unfilled vault shares of the request [share units]
      */
     function getPendingRedeemRequest(uint256 requestId_)
         external
         view
-        returns (address owner_, address recipient_, uint64 timestamp_, uint256 shares_);
+        returns (address owner_, uint64 timestamp_, uint256 shares_);
 
     /**
      * @notice Returns the redeem requests from the first unprocessed pending request to the end of
@@ -1049,6 +1052,13 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
     /**********************************************************************************************/
 
     /**
+     * @notice Returns the status of `account_`.
+     * @param  account_ The address to query
+     * @return status_  The account status (`NONE`, `REGISTERED`, or `FROZEN`)
+     */
+    function accountStatusOf(address account_) external view returns (AccountStatus status_);
+
+    /**
      * @notice Returns the value of the shares of `owner_`, calculated up to the current block
      *         timestamp.
      * @param  owner_  The address of the share owner
@@ -1075,7 +1085,7 @@ interface IFTMS is IERC20Metadata, IERC20Permit, IAccessControlEnumerable {
 
     /**
      * @notice Returns the assets of `account_` that are claimable via `claim()`.
-     * @param  account_ The address of the recipient
+     * @param  account_ The address of the owner
      * @return assets_  The amount of claimable assets [asset units]
      */
     function claimableAssetsOf(address account_) external view returns (uint256 assets_);

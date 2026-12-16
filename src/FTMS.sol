@@ -73,6 +73,7 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
     bytes32 public constant override REDEEM_FEE_SETTER_ROLE = keccak256("REDEEM_FEE_SETTER_ROLE");
     bytes32 public constant override TAKER_ROLE             = keccak256("TAKER_ROLE");
     bytes32 public constant override UNPAUSER_ROLE          = keccak256("UNPAUSER_ROLE");
+    bytes32 public constant override WARDEN_ROLE            = keccak256("WARDEN_ROLE");
 
     bytes32 public constant override PERMIT_TYPEHASH = keccak256(
         "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)"
@@ -92,7 +93,6 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
     address public override referenceOracle;
 
     bool public override paused;
-    bool public override instantFill;
 
     uint8 public override decimals;
 
@@ -124,6 +124,8 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
     uint256 public override processedDepositCancellationCount;
     uint256 public override processedRedeemCount;
 
+    mapping (address account => AccountStatus status) public override accountStatusOf;
+
     mapping (address account => uint256 balance) public override balanceOf;
     mapping (address account => uint256 nonce)   public override nonces;
 
@@ -150,7 +152,6 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
     function initialize(
         address        asset_,
         address        referenceOracle_,
-        bool           instantFill_,
         string  memory name_,
         string  memory symbol_,
         address        admin,
@@ -158,11 +159,12 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         uint256        minDepositCancellation_,
         uint256        minRedeem_
     )
-        initializer external override
+        initializer
+        external
+        override
     {
         asset           = asset_;
         referenceOracle = referenceOracle_;
-        instantFill     = instantFill_;
         name            = name_;
         symbol          = symbol_;
         decimals        = referenceOracle_ == address(0)
@@ -254,6 +256,20 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
     }
 
     /**********************************************************************************************/
+    /*** Warden external functions                                                              ***/
+    /**********************************************************************************************/
+
+    function setAccountStatus(address account_, AccountStatus status_)
+        external
+        override
+        onlyRole(WARDEN_ROLE)
+    {
+        require(account_ != address(0) && account_ != address(this), InvalidAddress());
+
+        emit AccountStatusSet(msg.sender, account_, accountStatusOf[account_] = status_);
+    }
+
+    /**********************************************************************************************/
     /*** Operator external functions                                                            ***/
     /**********************************************************************************************/
 
@@ -279,7 +295,51 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         whenNotPaused
     {
         emit ProcessPendingDeposits(msg.sender, maxAssets_, maxRequests_);
-        _processPendingDeposits(maxAssets_, maxRequests_);
+
+        drip();
+
+        // Convert the available capacity into assets
+        uint256 remaining_ = _min(maxAssets_, convertToAssets(availableCapacity()));
+
+        // Process the deposit queue up to the maximum number of requests or until there are no more
+        // remaining assets.
+        uint256 i_   = processedDepositCount;
+        uint256 end_ = i_ + _min(_depositRequests.length - i_, maxRequests_);
+
+        for (; i_ < end_; ++i_) {
+            Request storage request_ = _depositRequests[i_];
+
+            if (request_.amount == 0) continue;  // Cancelled
+
+            address owner_ = request_.owner;
+
+            // Allow processing cancelled deposits while `remaining_ == 0`.
+            if (remaining_ == 0) break;
+
+            // Prevent processing/minting for unregistered accounts and force the operator to
+            // request a deposit cancellation instead.
+            require(accountStatusOf[owner_] == AccountStatus.REGISTERED, AccountNotRegistered());
+
+            uint256 assets_ = _min(request_.amount, remaining_);
+
+            // Convert processed assets into vault shares.
+            uint256 referenceValue_ = _assetsToReferenceValue(assets_);
+            uint256 shares_         = convertReferenceValueToShares(referenceValue_);
+
+            pendingDepositAssets -= assets_;
+            request_.amount      -= assets_;
+            remaining_           -= assets_;
+
+            _mint(owner_, shares_);
+
+            emit Deposit(i_, owner_, assets_, referenceValue_, shares_);
+
+            if (request_.amount != 0) break;  // Partial fill, entry stays at the head
+
+            delete _depositRequests[i_];
+        }
+
+        processedDepositCount = i_;
     }
 
     function processPendingDepositCancellations(uint256 maxAssets_, uint256 maxRequests_)
@@ -288,7 +348,35 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         onlyRole(OPERATOR_ROLE)
     {
         emit ProcessPendingDepositCancellations(msg.sender, maxAssets_, maxRequests_);
-        _processPendingDepositCancellations(maxAssets_, maxRequests_);
+
+        uint256 remaining_ = _min(maxAssets_, availableLiquidAssets());
+
+        // Process the cancelled deposit queue up to the maximum number of requests or until there
+        // are no more remaining assets.
+        uint256 i_   = processedDepositCancellationCount;
+        uint256 end_ = i_ + _min(_depositCancellationRequests.length - i_, maxRequests_);
+
+        for (; i_ < end_ && remaining_ != 0; ++i_) {
+            Request storage request_ = _depositCancellationRequests[i_];
+
+            uint256 assets_ = _min(request_.amount, remaining_);
+
+            pendingCancelledDepositAssets -= assets_;
+            request_.amount               -= assets_;
+            remaining_                    -= assets_;
+
+            address owner_ = request_.owner;
+
+            _sendAssets(assets_, owner_);
+
+            emit DepositCancellation(i_, owner_, assets_);
+
+            if (request_.amount != 0) break;  // Partial fill, entry stays at the head
+
+            delete _depositCancellationRequests[i_];
+        }
+
+        processedDepositCancellationCount = i_;
     }
 
     function processPendingRedeems(uint256 maxShares_, uint256 maxRequests_)
@@ -298,7 +386,44 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         whenNotPaused
     {
         emit ProcessPendingRedeems(msg.sender, maxShares_, maxRequests_);
-        _processPendingRedeems(maxShares_, maxRequests_);
+
+        drip();
+
+        uint256 remaining_ = maxShares_;
+
+        uint256 i_   = processedRedeemCount;
+        uint256 end_ = i_ + _min(_redeemRequests.length - i_, maxRequests_);
+
+        for (; i_ < end_ && remaining_ != 0; ++i_) {
+            Request storage request_ = _redeemRequests[i_];
+
+            uint256 fillable_ = _min(remaining_, convertToShares(availableLiquidAssets()));
+
+            if (fillable_ == 0) break;  // Out of liquidity
+
+            uint256 shares_ = _min(request_.amount, fillable_);
+
+            pendingRedeemShares -= shares_;
+            request_.amount     -= shares_;
+            remaining_          -= shares_;
+
+            _burn(address(this), shares_);
+
+            // Pay assets rounded down, so that any rounding error stays with the vault.
+            uint256 assets_ = convertToAssets(shares_);
+
+            address owner_ = request_.owner;
+
+            _sendAssets(assets_, owner_);
+
+            emit Redeem(i_, owner_, shares_, assets_);
+
+            if (request_.amount != 0) break;  // Partial fill, entry stays at the head
+
+            delete _redeemRequests[i_];
+        }
+
+        processedRedeemCount = i_;
     }
 
     /**********************************************************************************************/
@@ -332,92 +457,82 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
     /*** Request functions                                                                      ***/
     /**********************************************************************************************/
 
-    function requestDeposit(uint256 assets_, address recipient_, uint16 referral_)
+    function requestRegistration(address account_) external override {
+        emit RegistrationRequest(msg.sender, account_);
+    }
+
+    function requestDeposit(uint256 assets_, uint16 referral_)
         external
         override
         whenNotPaused
         returns (uint256 requestId_)
     {
-        require(recipient_ != address(0),    ZeroRecipient());
-        require(recipient_ != address(this), VaultIsRecipient());
-        require(assets_ >= minDeposit,       BelowMinDeposit());
-
-        drip();
+        require(accountStatusOf[msg.sender] == AccountStatus.REGISTERED, AccountNotRegistered());
+        require(assets_ >= minDeposit,                                   BelowMinDeposit());
 
         SafeERC20.safeTransferFrom(IERC20OZ(asset), msg.sender, address(this), assets_);
 
-        _depositRequests.push(
-            Request(msg.sender, recipient_, uint64(block.timestamp), assets_)
-        );
+        _depositRequests.push(Request(msg.sender, uint64(block.timestamp), assets_));
 
         requestId_ = _depositRequests.length - 1;
 
         pendingDepositAssets += assets_;
 
-        emit Referral(referral_, requestId_, msg.sender, recipient_, assets_);
-        emit DepositRequest(requestId_, msg.sender, recipient_, assets_);
-
-        // If `pendingDepositAssets == assets_` then the only deposit requests that can exist ahead
-        // of `requestId_` are empty/cancelled, so the queue head can jump to `requestId_`, which is
-        // then filled immediately if `instantFill` is enabled.
-        if (pendingDepositAssets == assets_) {
-            processedDepositCount = requestId_;
-
-            if (instantFill) _processPendingDeposits(assets_, 1);
-        }
+        emit Referral(referral_, requestId_, msg.sender, assets_);
+        emit DepositRequest(requestId_, msg.sender, assets_);
     }
 
-    function requestDepositCancellation(
-        uint256 requestId_,
-        address recipient_,
-        uint256 assets_
-    )
+    function requestDepositCancellation(uint256 requestId_, uint256 assets_)
         external
         override
         returns (uint256 newRequestId_)
     {
-        require(recipient_ != address(0),             ZeroRecipient());
-        require(recipient_ != address(this),          VaultIsRecipient());
         require(requestId_ < _depositRequests.length, InvalidRequestId());
 
         Request memory depositRequest_ = _depositRequests[requestId_];
 
-        require(depositRequest_.amount != 0,         NoRequest());
-        require(msg.sender == depositRequest_.owner, NotRequestOwner());
-        require(assets_ <= depositRequest_.amount,   AssetsTooHigh());
+        uint256 requestAssets_ = depositRequest_.amount;
 
-        if (assets_ != depositRequest_.amount) {
-            require(assets_ >= minDepositCancellation,              BelowMinDepositCancellation());
-            require(depositRequest_.amount - assets_ >= minDeposit, RemainderBelowMinDeposit());
+        require(requestAssets_ != 0, NoRequest());
+
+        address owner_ = depositRequest_.owner;
+
+        // The operator can always cancel, but an owner can only cancel if they are registered.
+        if (!hasRole(OPERATOR_ROLE, msg.sender)) {
+            require(msg.sender == owner_,                                NotRequestOwner());
+            require(accountStatusOf[owner_] == AccountStatus.REGISTERED, AccountNotRegistered());
         }
 
-        _depositCancellationRequests.push(
-            Request(depositRequest_.owner, recipient_, uint64(block.timestamp), assets_)
-        );
+        require(assets_ <= requestAssets_, AssetsTooHigh());
+
+        _depositCancellationRequests.push(Request(owner_, uint64(block.timestamp), assets_));
 
         newRequestId_ = _depositCancellationRequests.length - 1;
 
         pendingDepositAssets          -= assets_;
         pendingCancelledDepositAssets += assets_;
 
-        if (depositRequest_.amount == assets_) {
+        if (requestAssets_ == assets_) {
             delete _depositRequests[requestId_];
         } else {
-            _depositRequests[requestId_].amount = depositRequest_.amount - assets_;
+            require(assets_ >= minDepositCancellation, BelowMinDepositCancellation());
+
+            _depositRequests[requestId_].amount = requestAssets_ - assets_;
         }
 
-        emit DepositCancellationRequest(requestId_, newRequestId_, recipient_, assets_);
+        emit DepositCancellationRequest(
+            msg.sender, requestId_, newRequestId_, owner_, assets_
+        );
     }
 
-    function requestRedeem(uint256 shares_, address recipient_)
+    function requestRedeem(uint256 shares_)
         external
         override
         whenNotPaused
         returns (uint256 requestId_)
     {
-        require(recipient_ != address(0),    ZeroRecipient());
-        require(recipient_ != address(this), VaultIsRecipient());
-        require(shares_ >= minRedeem,        BelowMinRedeem());
+        require(accountStatusOf[msg.sender] == AccountStatus.REGISTERED, AccountNotRegistered());
+        require(shares_ >= minRedeem,                                    BelowMinRedeem());
 
         drip();
 
@@ -430,82 +545,34 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
 
         uint256 queuedShares_ = shares_ - fee_;
 
-        _redeemRequests.push(
-            Request(msg.sender, recipient_, uint64(block.timestamp), queuedShares_)
-        );
+        _redeemRequests.push(Request(msg.sender, uint64(block.timestamp), queuedShares_));
 
         requestId_ = _redeemRequests.length - 1;
 
         pendingRedeemShares += queuedShares_;
 
-        emit RedeemRequest(requestId_, msg.sender, recipient_, shares_, fee_);
-    }
-
-    /**********************************************************************************************/
-    /*** Request update functions                                                               ***/
-    /**********************************************************************************************/
-
-    function updateDepositRecipient(uint256 requestId_, address recipient_) external override {
-        require(recipient_ != address(0),             ZeroRecipient());
-        require(recipient_ != address(this),          VaultIsRecipient());
-        require(requestId_ < _depositRequests.length, InvalidRequestId());
-
-        Request storage request_ = _depositRequests[requestId_];
-
-        require(request_.amount != 0,         NoRequest());
-        require(msg.sender == request_.owner, NotRequestOwner());
-
-        emit DepositRecipientUpdated(requestId_, request_.recipient = recipient_);
-    }
-
-    function updateDepositCancellationRecipient(uint256 requestId_, address recipient_)
-        external
-        override
-    {
-        require(recipient_ != address(0),                         ZeroRecipient());
-        require(recipient_ != address(this),                      VaultIsRecipient());
-        require(requestId_ < _depositCancellationRequests.length, InvalidRequestId());
-
-        Request storage request_ = _depositCancellationRequests[requestId_];
-
-        require(request_.amount != 0,         NoRequest());
-        require(msg.sender == request_.owner, NotRequestOwner());
-
-        emit DepositCancellationRecipientUpdated(
-            requestId_,
-            request_.recipient = recipient_
-        );
-    }
-
-    function updateRedeemRecipient(uint256 requestId_, address recipient_) external override {
-        require(recipient_ != address(0),            ZeroRecipient());
-        require(recipient_ != address(this),         VaultIsRecipient());
-        require(requestId_ < _redeemRequests.length, InvalidRequestId());
-
-        Request storage request_ = _redeemRequests[requestId_];
-
-        require(request_.amount != 0,         NoRequest());
-        require(msg.sender == request_.owner, NotRequestOwner());
-
-        emit RedeemRecipientUpdated(requestId_, request_.recipient = recipient_);
+        emit RedeemRequest(requestId_, msg.sender, shares_, fee_);
     }
 
     /**********************************************************************************************/
     /*** Claim functions                                                                        ***/
     /**********************************************************************************************/
 
-    function claim(address recipient_) external override returns (uint256 assets_) {
-        assets_ = claimableAssetsOf[recipient_];
+    function claim(address owner_) external override returns (uint256 assets_) {
+        require(accountStatusOf[msg.sender] != AccountStatus.FROZEN, AccountFrozen());
+        require(accountStatusOf[owner_]     != AccountStatus.FROZEN, AccountFrozen());
+
+        assets_ = claimableAssetsOf[owner_];
 
         require(assets_ != 0, NothingToClaim());
 
-        claimableAssetsOf[recipient_] = 0;
+        claimableAssetsOf[owner_] = 0;
 
         totalClaimable -= assets_;
 
-        emit Claim(recipient_, assets_);
+        emit Claim(owner_, assets_);
 
-        SafeERC20.safeTransfer(IERC20OZ(asset), recipient_, assets_);
+        SafeERC20.safeTransfer(IERC20OZ(asset), owner_, assets_);
     }
 
     /**********************************************************************************************/
@@ -533,6 +600,8 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         override
         returns (bool)
     {
+        require(accountStatusOf[msg.sender] != AccountStatus.FROZEN, AccountFrozen());
+
         require(to_ != address(0) && to_ != address(this), "FTMS/invalid-address");
 
         _transfer(from_, to_, amount_);
@@ -640,7 +709,7 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         external
         view
         override
-        returns (address owner_, address recipient_, uint64 timestamp_, uint256 assets_)
+        returns (address owner_, uint64 timestamp_, uint256 assets_)
     {
         require(
             requestId_ >= processedDepositCount && requestId_ < _depositRequests.length,
@@ -649,7 +718,7 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
 
         Request storage request_ = _depositRequests[requestId_];
 
-        return (request_.owner, request_.recipient, request_.timestamp, request_.amount);
+        return (request_.owner, request_.timestamp, request_.amount);
     }
 
     function pendingDepositRequests()
@@ -692,7 +761,7 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         external
         view
         override
-        returns (address owner_, address recipient_, uint64 timestamp_, uint256 assets_)
+        returns (address owner_, uint64 timestamp_, uint256 assets_)
     {
         require(
             requestId_ >= processedDepositCancellationCount &&
@@ -702,7 +771,7 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
 
         Request storage request_ = _depositCancellationRequests[requestId_];
 
-        return (request_.owner, request_.recipient, request_.timestamp, request_.amount);
+        return (request_.owner, request_.timestamp, request_.amount);
     }
 
     function pendingDepositCancellationRequests()
@@ -745,7 +814,7 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         external
         view
         override
-        returns (address owner_, address recipient_, uint64 timestamp_, uint256 shares_)
+        returns (address owner_, uint64 timestamp_, uint256 shares_)
     {
         require(
             requestId_ >= processedRedeemCount && requestId_ < _redeemRequests.length,
@@ -754,7 +823,7 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
 
         Request storage request_ = _redeemRequests[requestId_];
 
-        return (request_.owner, request_.recipient, request_.timestamp, request_.amount);
+        return (request_.owner, request_.timestamp, request_.amount);
     }
 
     function pendingRedeemRequests()
@@ -894,124 +963,18 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
     /*** Queue internal helper functions                                                        ***/
     /**********************************************************************************************/
 
-    function _processPendingDeposits(uint256 maxAssets_, uint256 maxRequests_) internal {
-        drip();
-
-        // Convert the available capacity into assets
-        uint256 remaining_ = _min(maxAssets_, convertToAssets(availableCapacity()));
-
-        // Process the deposit queue up to the maximum number of requests or until there are no more
-        // remaining assets.
-        uint256 i_   = processedDepositCount;
-        uint256 end_ = i_ + _min(_depositRequests.length - i_, maxRequests_);
-
-        for (; i_ < end_; ++i_) {
-            Request storage request_ = _depositRequests[i_];
-
-            if (request_.amount == 0) continue;  // Cancelled
-
-            // Allow processing cancelled deposits while `remaining_ == 0`.
-            if (remaining_ == 0) break;
-
-            uint256 assets_ = _min(request_.amount, remaining_);
-
-            // Convert processed assets into vault shares.
-            uint256 referenceValue_ = _assetsToReferenceValue(assets_);
-            uint256 shares_         = convertReferenceValueToShares(referenceValue_);
-
-            pendingDepositAssets -= assets_;
-            request_.amount      -= assets_;
-            remaining_           -= assets_;
-
-            _mint(request_.recipient, shares_);
-
-            emit Deposit(i_, request_.owner, request_.recipient, assets_, referenceValue_, shares_);
-
-            if (request_.amount != 0) break;  // Partial fill, entry stays at the head
-
-            delete _depositRequests[i_];
+    function _sendAssets(uint256 assets_, address owner_) internal {
+        if (accountStatusOf[owner_] == AccountStatus.REGISTERED) {
+            if (SafeERC20.trySafeTransfer(IERC20OZ(asset), owner_, assets_)) return;
         }
 
-        processedDepositCount = i_;
-    }
+        // If the owner is not registered, or if any reversion of the asset transfer occurs, credit
+        // claimable assets to be handled asynchronously.
 
-    function _processPendingDepositCancellations(uint256 maxAssets_, uint256 maxRequests_)
-        internal
-    {
-        drip();
+        claimableAssetsOf[owner_] += assets_;
+        totalClaimable            += assets_;
 
-        uint256 remaining_ = _min(maxAssets_, availableLiquidAssets());
-
-        // Process the cancelled deposit queue up to the maximum number of requests or until there
-        // are no more remaining assets.
-        uint256 i_   = processedDepositCancellationCount;
-        uint256 end_ = i_ + _min(_depositCancellationRequests.length - i_, maxRequests_);
-
-        for (; i_ < end_ && remaining_ != 0; ++i_) {
-            Request storage request_ = _depositCancellationRequests[i_];
-
-            uint256 assets_ = _min(request_.amount, remaining_);
-
-            pendingCancelledDepositAssets -= assets_;
-            request_.amount               -= assets_;
-            remaining_                    -= assets_;
-
-            _sendAssets(assets_, request_.recipient);
-
-            emit DepositCancellation(i_, request_.owner, request_.recipient, assets_);
-
-            if (request_.amount != 0) break;  // Partial fill, entry stays at the head
-
-            delete _depositCancellationRequests[i_];
-        }
-
-        processedDepositCancellationCount = i_;
-    }
-
-    function _processPendingRedeems(uint256 maxShares_, uint256 maxRequests_) internal {
-        drip();
-
-        uint256 remaining_ = maxShares_;
-
-        uint256 i_   = processedRedeemCount;
-        uint256 end_ = i_ + _min(_redeemRequests.length - i_, maxRequests_);
-
-        for (; i_ < end_ && remaining_ != 0; ++i_) {
-            Request storage request_ = _redeemRequests[i_];
-
-            uint256 fillable_ = _min(remaining_, convertToShares(availableLiquidAssets()));
-
-            if (fillable_ == 0) break;  // Out of liquidity
-
-            uint256 shares_ = _min(request_.amount, fillable_);
-
-            pendingRedeemShares -= shares_;
-            request_.amount     -= shares_;
-            remaining_          -= shares_;
-
-            _burn(address(this), shares_);
-
-            // Pay assets rounded down, so that any rounding error stays with the vault.
-            uint256 assets_ = convertToAssets(shares_);
-
-            _sendAssets(assets_, request_.recipient);
-
-            emit Redeem(i_, request_.owner, request_.recipient, shares_, assets_);
-
-            if (request_.amount != 0) break;  // Partial fill, entry stays at the head
-
-            delete _redeemRequests[i_];
-        }
-
-        processedRedeemCount = i_;
-    }
-
-    function _sendAssets(uint256 assets_, address recipient_) internal {
-        // Any reversion of the asset transfer is added to claimable funds to be handled
-        // asynchronously.
-        if (!SafeERC20.trySafeTransfer(IERC20OZ(asset), recipient_, assets_)) {
-            _incrementClaimableAssets(recipient_, assets_);
-        }
+        emit ClaimableAssetsIncreased(owner_, assets_);
     }
 
     // An unset reference oracle values one asset unit at one reference unit. Both conversions round
@@ -1039,14 +1002,17 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         emit Transfer(account_, address(0), shares_);
     }
 
-    function _mint(address recipient_, uint256 shares_) internal {
-        totalSupply           += shares_;
-        balanceOf[recipient_] += shares_;
+    function _mint(address account_, uint256 shares_) internal {
+        totalSupply         += shares_;
+        balanceOf[account_] += shares_;
 
-        emit Transfer(address(0), recipient_, shares_);
+        emit Transfer(address(0), account_, shares_);
     }
 
     function _transfer(address from_, address to_, uint256 amount_) internal {
+        require(accountStatusOf[from_] != AccountStatus.FROZEN, AccountFrozen());
+        require(accountStatusOf[to_]   != AccountStatus.FROZEN, AccountFrozen());
+
         uint256 balance_ = balanceOf[from_];
 
         require(balance_ >= amount_, "FTMS/insufficient-balance");
@@ -1106,17 +1072,6 @@ contract FTMS is AccessControlEnumerableUpgradeable, UUPSUpgradeable, IFTMS {
         }
 
         return signer_ == ecrecover(digest_, v_, r_, s_);
-    }
-
-    /**********************************************************************************************/
-    /*** Claimable assets internal helper functions                                             ***/
-    /**********************************************************************************************/
-
-    function _incrementClaimableAssets(address recipient_, uint256 assets_) internal {
-        claimableAssetsOf[recipient_] += assets_;
-        totalClaimable                += assets_;
-
-        emit ClaimableAssetsIncreased(recipient_, assets_);
     }
 
     /**********************************************************************************************/

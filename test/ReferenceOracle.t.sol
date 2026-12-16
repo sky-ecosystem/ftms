@@ -13,8 +13,15 @@ contract ReferenceOracleTests is TestBase {
 
     address internal ali = makeAddr("ali");
 
+    function setUp() public override {
+        super.setUp();
+
+        _setAccountStatus(ali, IFTMS.AccountStatus.REGISTERED);
+    }
+
     function test_assetViewsMatchPayout() external {
-        _requestDeposit(ali, 1_000_000e6);  // Filled instantly
+        _requestDeposit(ali, 1_000_000e6);
+        _processPendingDeposits();
 
         skip(365 days);
 
@@ -49,7 +56,6 @@ contract ReferenceOracleTests is TestBase {
                     (
                         address(spUSDC),
                         address(0),
-                        true,
                         "FTMS spUSDC",
                         "ftmsSpUSDC",
                         admin,
@@ -65,6 +71,7 @@ contract ReferenceOracleTests is TestBase {
 
         vm.startPrank(admin);
         vault.grantRole(OPERATOR_ROLE, operator);
+        vault.grantRole(WARDEN_ROLE,   warden);
         vault.setVSRBounds(RAY, vault.MAX_VSR());
         vm.stopPrank();
 
@@ -73,12 +80,18 @@ contract ReferenceOracleTests is TestBase {
         vault.setVSR(FIVE_PCT_VSR);
         vm.stopPrank();
 
+        vm.prank(warden);
+        vault.setAccountStatus(ali, IFTMS.AccountStatus.REGISTERED);
+
         deal(address(spUSDC), ali, 1_000_000e6);
 
         vm.startPrank(ali);
         spUSDC.approve(address(vault), 1_000_000e6);
-        vault.requestDeposit(1_000_000e6, ali, 0);
+        vault.requestDeposit(1_000_000e6, 0);
         vm.stopPrank();
+
+        vm.prank(operator);
+        vault.processPendingDeposits(type(uint256).max, type(uint256).max);
 
         // The reference is the asset itself: one vault share per asset unit at `chi == RAY`.
         assertEq(vault.balanceOf(ali),          1_000_000e6);
@@ -93,7 +106,7 @@ contract ReferenceOracleTests is TestBase {
         deal(address(spUSDC), address(vault), 1_050_000e6);
 
         vm.prank(ali);
-        vault.requestRedeem(1_000_000e6, ali);
+        vault.requestRedeem(1_000_000e6);
 
         vm.prank(operator);
         vault.processPendingRedeems(type(uint256).max, type(uint256).max);
@@ -103,11 +116,13 @@ contract ReferenceOracleTests is TestBase {
     }
 
     function test_referenceOracleReverts() external {
-        _requestDeposit(ali, 1_000_000e6);  // Filled instantly
+        _requestDeposit(ali, 1_000_000e6);
+        _processPendingDeposits();
 
         address bob = makeAddr("bob");
 
-        _setCapacity(0);
+        _setAccountStatus(bob, IFTMS.AccountStatus.REGISTERED);
+
         uint256 savingsShares = spUSDC.convertToShares(500_000e6);
         _requestDeposit(bob, 500_000e6);  // Queued
 
@@ -161,7 +176,7 @@ contract NoReturnValueAssetTests is TestBase {
                 address(new FTMS()),
                 abi.encodeCall(
                     IFTMS.initialize,
-                    (address(usdt), address(0), true, "FTMS USDT", "ftmsUSDT", admin, 1, 1, 1)
+                    (address(usdt), address(0), "FTMS USDT", "ftmsUSDT", admin, 1, 1, 1)
                 )
             ))
         );
@@ -169,6 +184,7 @@ contract NoReturnValueAssetTests is TestBase {
         vm.startPrank(admin);
         vault.grantRole(OPERATOR_ROLE, operator);
         vault.grantRole(TAKER_ROLE,    taker);
+        vault.grantRole(WARDEN_ROLE,   warden);
         vault.setVSRBounds(RAY, vault.MAX_VSR());
         vm.stopPrank();
 
@@ -176,6 +192,9 @@ contract NoReturnValueAssetTests is TestBase {
         vault.setCapacity(VAULT_CAPACITY);
         vault.setVSR(FIVE_PCT_VSR);
         vm.stopPrank();
+
+        vm.prank(warden);
+        vault.setAccountStatus(ali, IFTMS.AccountStatus.REGISTERED);
     }
 
     function test_noReturnValueAsset() external {
@@ -183,8 +202,11 @@ contract NoReturnValueAssetTests is TestBase {
 
         vm.startPrank(ali);
         usdt.approve(address(vault), 1_000_000e6);
-        vault.requestDeposit(1_000_000e6, ali, 0);  // Filled instantly
+        vault.requestDeposit(1_000_000e6, 0);
         vm.stopPrank();
+
+        vm.prank(operator);
+        vault.processPendingDeposits(type(uint256).max, type(uint256).max);
 
         assertEq(vault.balanceOf(ali),             1_000_000e6);
         assertEq(usdt.balanceOf(address(vault)),   1_000_000e6);
@@ -204,7 +226,7 @@ contract NoReturnValueAssetTests is TestBase {
         usdt.transfer(address(vault), 1_050_000e6);
 
         vm.prank(ali);
-        vault.requestRedeem(1_000_000e6, ali);
+        vault.requestRedeem(1_000_000e6);
 
         // The payout fails, so it is credited as claimable.
         vm.mockCallRevert(

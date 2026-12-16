@@ -14,6 +14,15 @@ contract RoleBasedTests is TestBase {
     address internal user         = makeAddr("user");
     address internal unauthorized = makeAddr("unauthorized");
 
+    function setUp() public override {
+        super.setUp();
+
+        vm.label(user,         "user");
+        vm.label(unauthorized, "unauthorized");
+
+        _setAccountStatus(user, IFTMS.AccountStatus.REGISTERED);
+    }
+
     function _notAuthorized(address account, bytes32 role) internal pure returns (bytes memory) {
         return abi.encodeWithSelector(
             IAccessControl.AccessControlUnauthorizedAccount.selector,
@@ -120,6 +129,7 @@ contract RoleBasedTests is TestBase {
 
     function test_impair_impairmentTooLargeBoundary() external {
         _requestDeposit(user, 1_000_000e6);
+        _processPendingDeposits();
         _pause();
 
         assertEq(spPrime.totalReferenceValue(), 1_000_000e6 - 1);  // Rounding
@@ -136,6 +146,7 @@ contract RoleBasedTests is TestBase {
         uint256 impairment = 100_000e6;
 
         _requestDeposit(user, 1_000_000e6);
+        _processPendingDeposits();
         _pause();
 
         skip(365 days);
@@ -216,8 +227,14 @@ contract RoleBasedTests is TestBase {
         address user1 = makeAddr("user1");
         address user2 = makeAddr("user2");
 
+        _setAccountStatus(user1, IFTMS.AccountStatus.REGISTERED);
+        _setAccountStatus(user2, IFTMS.AccountStatus.REGISTERED);
+
         _requestDeposit(user1, 1_000_000e6);
         _requestDeposit(user2, 2_000_000e6);
+
+        _processPendingDeposits();
+
         _pause();
 
         skip(365 days);
@@ -233,7 +250,8 @@ contract RoleBasedTests is TestBase {
     }
 
     function test_impair_referenceValue() external {
-        _requestDeposit(user, 1_000_000e6);  // Filled instantly
+        _requestDeposit(user, 1_000_000e6);
+        _processPendingDeposits();
         _pause();
 
         skip(365 days);
@@ -251,6 +269,73 @@ contract RoleBasedTests is TestBase {
             assetsBefore - spPrime.totalAssets(),
             spUSDC.convertToShares(100_000e6),
             2
+        );
+    }
+
+    /**********************************************************************************************/
+    /*** setAccountStatus tests                                                                 ***/
+    /**********************************************************************************************/
+
+    function test_setAccountStatus_notWarden() external {
+        vm.expectRevert(_notAuthorized(unauthorized, WARDEN_ROLE));
+        vm.prank(unauthorized);
+        spPrime.setAccountStatus(user, IFTMS.AccountStatus.REGISTERED);
+    }
+
+    function test_setAccountStatus_invalidAddress() external {
+        vm.expectRevert(IFTMS.InvalidAddress.selector);
+        vm.prank(warden);
+        spPrime.setAccountStatus(address(0), IFTMS.AccountStatus.REGISTERED);
+
+        vm.expectRevert(IFTMS.InvalidAddress.selector);
+        vm.prank(warden);
+        spPrime.setAccountStatus(address(spPrime), IFTMS.AccountStatus.REGISTERED);
+    }
+
+    function test_setAccountStatus() external {
+        vm.expectEmit(address(spPrime));
+        emit IFTMS.AccountStatusSet(
+            warden,
+            user,
+            IFTMS.AccountStatus.NONE
+        );
+
+        vm.prank(warden);
+        spPrime.setAccountStatus(user, IFTMS.AccountStatus.NONE);
+
+        assertEq(
+            uint8(spPrime.accountStatusOf(user)),
+            uint8(IFTMS.AccountStatus.NONE)
+        );
+
+        vm.expectEmit(address(spPrime));
+        emit IFTMS.AccountStatusSet(
+            warden,
+            user,
+            IFTMS.AccountStatus.REGISTERED
+        );
+
+        vm.prank(warden);
+        spPrime.setAccountStatus(user, IFTMS.AccountStatus.REGISTERED);
+
+        assertEq(
+            uint8(spPrime.accountStatusOf(user)),
+            uint8(IFTMS.AccountStatus.REGISTERED)
+        );
+
+        vm.expectEmit(address(spPrime));
+        emit IFTMS.AccountStatusSet(
+            warden,
+            user,
+            IFTMS.AccountStatus.FROZEN
+        );
+
+        vm.prank(warden);
+        spPrime.setAccountStatus(user, IFTMS.AccountStatus.FROZEN);
+
+        assertEq(
+            uint8(spPrime.accountStatusOf(user)),
+            uint8(IFTMS.AccountStatus.FROZEN)
         );
     }
 
@@ -603,7 +688,7 @@ contract RoleBasedTests is TestBase {
     }
 
     function test_take_insufficientAssetsBoundary() external {
-        _requestDeposit(user, 1_000_000e6);  // Instant fill
+        _requestDeposit(user, 1_000_000e6);
 
         uint256 vaultBalance = spUSDC.balanceOf(address(spPrime));
 
@@ -618,7 +703,7 @@ contract RoleBasedTests is TestBase {
     function test_take() external {
         uint256 expectedSavingsShares = spUSDC.convertToShares(1_000_000e6);
 
-        _requestDeposit(user, 1_000_000e6);  // Instant fill
+        _requestDeposit(user, 1_000_000e6);
 
         assertEq(spUSDC.balanceOf(address(spPrime)), expectedSavingsShares);
         assertEq(spUSDC.balanceOf(taker),            0);
@@ -636,7 +721,8 @@ contract RoleBasedTests is TestBase {
     function test_take_returnCapitalByTransfer() external {
         uint256 assets = spUSDC.convertToShares(1_000_000e6);
 
-        _requestDeposit(user, 1_000_000e6);  // Filled instantly
+        _requestDeposit(user, 1_000_000e6);
+        _processPendingDeposits();
 
         _take(assets);
 
@@ -749,6 +835,7 @@ contract RoleBasedTests is TestBase {
 
     function test_drip_oneYear() external {
         _requestDeposit(user, 1_000_000e6);
+        _processPendingDeposits();
 
         assertEq(spPrime.chi(), 1.000000000000000000000000000e27);
         assertEq(spPrime.rho(), vm.getBlockTimestamp());
