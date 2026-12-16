@@ -7,9 +7,9 @@ import { Ethereum } from "../lib/spark-address-registry/src/Ethereum.sol";
 
 import { TokenFuzzChecks } from "../lib/token-tests/src/TokenFuzzChecks.sol";
 
-import { ISparkPrimeVault } from "../src/ISparkPrimeVault.sol";
+import { IFTMS } from "../src/IFTMS.sol";
 
-import { SparkPrimeVault } from "../src/SparkPrimeVault.sol";
+import { FTMS } from "../src/FTMS.sol";
 
 contract ERC20Tests is TokenFuzzChecks {
 
@@ -23,17 +23,18 @@ contract ERC20Tests is TokenFuzzChecks {
     address internal spender  = makeAddr("spender");
     address internal warden   = makeAddr("warden");
 
-    SparkPrimeVault internal spPrime;
+    // The FTMS vault, named `spPrime` as in `spPRIME`'s tests to keep the diff against them small.
+    FTMS internal spPrime;
 
     function setUp() public {
         vm.createSelectFork(getChain("mainnet").rpcUrl, _getBlock());
 
-        spPrime = SparkPrimeVault(
+        spPrime = FTMS(
             address(new ERC1967Proxy(
-                address(new SparkPrimeVault()),
+                address(new FTMS()),
                 abi.encodeCall(
-                    ISparkPrimeVault.initialize,
-                    (Ethereum.SPARK_VAULT_V2_SPUSDC, "Spark Prime USDC", "spPrime", admin, 1, 1, 1)
+                    IFTMS.initialize,
+                    (Ethereum.SPARK_VAULT_V2_SPUSDC, Ethereum.SPARK_VAULT_V2_SPUSDC, "FTMS USDC", "ftmsUSDC", admin, 1, 1, 1)
                 )
             ))
         );
@@ -50,7 +51,7 @@ contract ERC20Tests is TokenFuzzChecks {
     }
 
     function test_erc20() external {
-        checkBulkERC20(address(spPrime), "SparkPrimeVault", "Spark Prime USDC", "spPrime", "1", 6);
+        checkBulkERC20(address(spPrime), "FTMS", "FTMS USDC", "ftmsUSDC", "1", 6);
     }
 
     function testFuzz_erc20(uint256 amount1, uint256 amount2, uint256 vsr, uint256 warpTime) external {
@@ -66,7 +67,7 @@ contract ERC20Tests is TokenFuzzChecks {
 
         checkBulkERC20Fuzz({
             _token        : address(spPrime),
-            _contractName : "SparkPrimeVault",
+            _contractName : "FTMS",
             from          : makeAddr("from"),
             to            : makeAddr("to"),
             amount1       : amount1,
@@ -78,7 +79,7 @@ contract ERC20Tests is TokenFuzzChecks {
         uint256 privateKey1 = 0x112233445566;
         uint256 privateKey2 = 0xAABBCCDDEEFF;
 
-        checkBulkPermit(address(spPrime), "SparkPrimeVault", privateKey1, privateKey2);
+        checkBulkPermit(address(spPrime), "FTMS", privateKey1, privateKey2);
     }
 
     function testFuzz_permit(
@@ -95,7 +96,7 @@ contract ERC20Tests is TokenFuzzChecks {
 
         checkBulkPermitFuzz({
             _token        : address(spPrime),
-            _contractName : "SparkPrimeVault",
+            _contractName : "FTMS",
             privKey       : privateKey,
             to            : makeAddr("to"),
             amount        : amount,
@@ -113,30 +114,30 @@ contract ERC20Tests is TokenFuzzChecks {
         spPrime.approve(spender, amount);
     }
 
-    function _setAccountStatus(address account, ISparkPrimeVault.AccountStatus status) internal {
+    function _setAccountStatus(address account, IFTMS.AccountStatus status) internal {
         vm.prank(warden);
         spPrime.setAccountStatus(account, status);
     }
 
     function test_transfer_fromFrozen() external {
-        _setAccountStatus(alice, ISparkPrimeVault.AccountStatus.FROZEN);
+        _setAccountStatus(alice, IFTMS.AccountStatus.FROZEN);
 
-        vm.expectRevert(ISparkPrimeVault.AccountFrozen.selector);
+        vm.expectRevert(IFTMS.AccountFrozen.selector);
         vm.prank(alice);
         spPrime.transfer(bob, 100e6);
     }
 
     function test_transfer_toFrozen() external {
-        _setAccountStatus(bob, ISparkPrimeVault.AccountStatus.FROZEN);
+        _setAccountStatus(bob, IFTMS.AccountStatus.FROZEN);
 
-        vm.expectRevert(ISparkPrimeVault.AccountFrozen.selector);
+        vm.expectRevert(IFTMS.AccountFrozen.selector);
         vm.prank(alice);
         spPrime.transfer(bob, 100e6);
     }
 
     function test_transfer_registeredAndNone() external {
         _mintShares(alice, 1_000e6);
-        _setAccountStatus(alice, ISparkPrimeVault.AccountStatus.REGISTERED);
+        _setAccountStatus(alice, IFTMS.AccountStatus.REGISTERED);
 
         assertEq(spPrime.balanceOf(alice), 1_000e6);
         assertEq(spPrime.balanceOf(bob),   0);
@@ -155,25 +156,25 @@ contract ERC20Tests is TokenFuzzChecks {
     }
 
     function test_transferFrom_callerFrozen() external {
-        _setAccountStatus(spender, ISparkPrimeVault.AccountStatus.FROZEN);
+        _setAccountStatus(spender, IFTMS.AccountStatus.FROZEN);
 
-        vm.expectRevert(ISparkPrimeVault.AccountFrozen.selector);
+        vm.expectRevert(IFTMS.AccountFrozen.selector);
         vm.prank(spender);
         spPrime.transferFrom(alice, bob, 100e6);
     }
 
     function test_transferFrom_fromFrozen() external {
-        _setAccountStatus(alice, ISparkPrimeVault.AccountStatus.FROZEN);
+        _setAccountStatus(alice, IFTMS.AccountStatus.FROZEN);
 
-        vm.expectRevert(ISparkPrimeVault.AccountFrozen.selector);
+        vm.expectRevert(IFTMS.AccountFrozen.selector);
         vm.prank(spender);
         spPrime.transferFrom(alice, bob, 100e6);
     }
 
     function test_transferFrom_toFrozen() external {
-        _setAccountStatus(bob, ISparkPrimeVault.AccountStatus.FROZEN);
+        _setAccountStatus(bob, IFTMS.AccountStatus.FROZEN);
 
-        vm.expectRevert(ISparkPrimeVault.AccountFrozen.selector);
+        vm.expectRevert(IFTMS.AccountFrozen.selector);
         vm.prank(spender);
         spPrime.transferFrom(alice, bob, 100e6);
     }
@@ -184,7 +185,7 @@ contract ERC20Tests is TokenFuzzChecks {
         _approve(alice, spender, 1_000e6);
         _approve(bob,   spender, 1_000e6);
 
-        _setAccountStatus(spender, ISparkPrimeVault.AccountStatus.REGISTERED);
+        _setAccountStatus(spender, IFTMS.AccountStatus.REGISTERED);
 
         assertEq(spPrime.balanceOf(alice), 1_000e6);
         assertEq(spPrime.balanceOf(bob),   0);
@@ -195,7 +196,7 @@ contract ERC20Tests is TokenFuzzChecks {
         assertEq(spPrime.balanceOf(alice), 600e6);
         assertEq(spPrime.balanceOf(bob),   400e6);
 
-        _setAccountStatus(spender, ISparkPrimeVault.AccountStatus.NONE);
+        _setAccountStatus(spender, IFTMS.AccountStatus.NONE);
 
         vm.prank(spender);
         assertTrue(spPrime.transferFrom(bob, alice, 100e6));

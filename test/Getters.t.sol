@@ -11,7 +11,7 @@ import { IERC165 } from "../lib/oz/contracts/utils/introspection/IERC165.sol";
 
 import { TestBase, ISparkVaultLike } from "./TestBase.t.sol";
 
-import { ISparkPrimeVault } from "../src/ISparkPrimeVault.sol";
+import { IFTMS } from "../src/IFTMS.sol";
 
 abstract contract GettersTestBase is TestBase {
 
@@ -28,9 +28,9 @@ abstract contract GettersTestBase is TestBase {
         vm.label(owner2, "owner2");
         vm.label(owner3, "owner3");
 
-        _setAccountStatus(owner1, ISparkPrimeVault.AccountStatus.REGISTERED);
-        _setAccountStatus(owner2, ISparkPrimeVault.AccountStatus.REGISTERED);
-        _setAccountStatus(owner3, ISparkPrimeVault.AccountStatus.REGISTERED);
+        _setAccountStatus(owner1, IFTMS.AccountStatus.REGISTERED);
+        _setAccountStatus(owner2, IFTMS.AccountStatus.REGISTERED);
+        _setAccountStatus(owner3, IFTMS.AccountStatus.REGISTERED);
     }
 
 }
@@ -71,7 +71,7 @@ contract PendingDepositRequestTests is GettersTestBase {
 
         _processPendingDeposits(1);
 
-        vm.expectRevert(ISparkPrimeVault.InvalidRequestId.selector);
+        vm.expectRevert(IFTMS.InvalidRequestId.selector);
         spPrime.getPendingDepositRequest(0);
 
         spPrime.getPendingDepositRequest(1);
@@ -80,7 +80,7 @@ contract PendingDepositRequestTests is GettersTestBase {
     function test_getPendingDepositRequest_idAfterQueueBoundary() external {
         _requestDeposit(owner1, 1_000e6);
 
-        vm.expectRevert(ISparkPrimeVault.InvalidRequestId.selector);
+        vm.expectRevert(IFTMS.InvalidRequestId.selector);
         spPrime.getPendingDepositRequest(1);
 
         spPrime.getPendingDepositRequest(0);
@@ -115,7 +115,7 @@ contract PendingDepositRequestTests is GettersTestBase {
         _requestDeposit(owner2, 2_000e6);
         _requestDeposit(owner3, 3_000e6);
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.pendingDepositRequests();
+        IFTMS.Request[] memory requests = spPrime.pendingDepositRequests();
 
         assertEq(requests.length, 3);
 
@@ -131,7 +131,7 @@ contract PendingDepositRequestTests is GettersTestBase {
 
         _processPendingDeposits(type(uint256).max, 2);
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.pendingDepositRequests();
+        IFTMS.Request[] memory requests = spPrime.pendingDepositRequests();
 
         assertEq(requests.length, 1);
 
@@ -153,7 +153,7 @@ contract PendingDepositRequestTests is GettersTestBase {
 
         _processPendingDeposits(spUSDC.convertToShares(1_000e6) / 4, type(uint256).max);
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.pendingDepositRequests();
+        IFTMS.Request[] memory requests = spPrime.pendingDepositRequests();
 
         assertEq(requests.length, 2);
 
@@ -168,7 +168,7 @@ contract PendingDepositRequestTests is GettersTestBase {
 
         _requestDepositCancellation(owner2, 1, spUSDC.convertToShares(2_000e6));
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.pendingDepositRequests();
+        IFTMS.Request[] memory requests = spPrime.pendingDepositRequests();
 
         assertEq(requests.length, 3);
 
@@ -187,7 +187,7 @@ contract PendingDepositRequestTests is GettersTestBase {
 
         _processPendingDeposits(type(uint256).max, 1);
 
-        vm.expectRevert(ISparkPrimeVault.StartIdTooSmall.selector);
+        vm.expectRevert(IFTMS.StartIdTooSmall.selector);
         spPrime.getPendingDepositRequests(0, 1);
 
         spPrime.getPendingDepositRequests(1, 1);
@@ -196,7 +196,7 @@ contract PendingDepositRequestTests is GettersTestBase {
     function test_getPendingDepositRequests_startIdTooLargeBoundary() external {
         _requestDeposit(owner1, 1_000e6);
 
-        vm.expectRevert(ISparkPrimeVault.StartIdTooLarge.selector);
+        vm.expectRevert(IFTMS.StartIdTooLarge.selector);
         spPrime.getPendingDepositRequests(2, 0);
 
         spPrime.getPendingDepositRequests(1, 0);
@@ -211,7 +211,7 @@ contract PendingDepositRequestTests is GettersTestBase {
         _requestDeposit(owner2, 2_000e6);
         _requestDeposit(owner3, 3_000e6);
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.getPendingDepositRequests(0, 3);
+        IFTMS.Request[] memory requests = spPrime.getPendingDepositRequests(0, 3);
 
         assertEq(requests.length, 3);
 
@@ -278,7 +278,7 @@ contract PendingDepositCancellationRequestTests is GettersTestBase {
 
         _processPendingDepositCancellations(type(uint256).max, 1);
 
-        vm.expectRevert(ISparkPrimeVault.InvalidRequestId.selector);
+        vm.expectRevert(IFTMS.InvalidRequestId.selector);
         spPrime.getPendingDepositCancellationRequest(0);
 
         spPrime.getPendingDepositCancellationRequest(1);
@@ -288,7 +288,7 @@ contract PendingDepositCancellationRequestTests is GettersTestBase {
         _requestDeposit(owner1, 1_000e6);
         _requestDepositCancellation(owner1, 0, spUSDC.convertToShares(1_000e6));
 
-        vm.expectRevert(ISparkPrimeVault.InvalidRequestId.selector);
+        vm.expectRevert(IFTMS.InvalidRequestId.selector);
         spPrime.getPendingDepositCancellationRequest(1);
 
         spPrime.getPendingDepositCancellationRequest(0);
@@ -337,7 +337,7 @@ contract PendingDepositCancellationRequestTests is GettersTestBase {
         _requestDepositCancellation(owner2, 1, spUSDC.convertToShares(2_000e6));
         _requestDepositCancellation(owner3, 2, spUSDC.convertToShares(3_000e6));
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.pendingDepositCancellationRequests();
+        IFTMS.Request[] memory requests = spPrime.pendingDepositCancellationRequests();
 
         assertEq(requests.length, 3);
 
@@ -357,7 +357,7 @@ contract PendingDepositCancellationRequestTests is GettersTestBase {
 
         _processPendingDepositCancellations(type(uint256).max, 2);
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.pendingDepositCancellationRequests();
+        IFTMS.Request[] memory requests = spPrime.pendingDepositCancellationRequests();
 
         assertEq(requests.length, 1);
 
@@ -385,7 +385,7 @@ contract PendingDepositCancellationRequestTests is GettersTestBase {
 
         _processPendingDepositCancellations(spUSDC.convertToShares(1_000e6) / 4, 1);
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.pendingDepositCancellationRequests();
+        IFTMS.Request[] memory requests = spPrime.pendingDepositCancellationRequests();
 
         assertEq(requests.length, 2);
 
@@ -406,7 +406,7 @@ contract PendingDepositCancellationRequestTests is GettersTestBase {
 
         _processPendingDepositCancellations(type(uint256).max, 1);
 
-        vm.expectRevert(ISparkPrimeVault.StartIdTooSmall.selector);
+        vm.expectRevert(IFTMS.StartIdTooSmall.selector);
         spPrime.getPendingDepositCancellationRequests(0, 1);
 
         spPrime.getPendingDepositCancellationRequests(1, 1);
@@ -417,7 +417,7 @@ contract PendingDepositCancellationRequestTests is GettersTestBase {
 
         _requestDepositCancellation(owner1, 0, spUSDC.convertToShares(1_000e6));
 
-        vm.expectRevert(ISparkPrimeVault.StartIdTooLarge.selector);
+        vm.expectRevert(IFTMS.StartIdTooLarge.selector);
         spPrime.getPendingDepositCancellationRequests(2, 0);
 
         spPrime.getPendingDepositCancellationRequests(1, 0);
@@ -436,7 +436,7 @@ contract PendingDepositCancellationRequestTests is GettersTestBase {
         _requestDepositCancellation(owner2, 1, spUSDC.convertToShares(2_000e6));
         _requestDepositCancellation(owner3, 2, spUSDC.convertToShares(3_000e6));
 
-        ISparkPrimeVault.Request[] memory requests
+        IFTMS.Request[] memory requests
             = spPrime.getPendingDepositCancellationRequests(0, 3);
 
         assertEq(requests.length, 3);
@@ -511,7 +511,7 @@ contract PendingRedeemRequestTests is GettersTestBase {
 
         _processPendingRedeems(type(uint256).max, 1);
 
-        vm.expectRevert(ISparkPrimeVault.InvalidRequestId.selector);
+        vm.expectRevert(IFTMS.InvalidRequestId.selector);
         spPrime.getPendingRedeemRequest(0);
 
         spPrime.getPendingRedeemRequest(1);
@@ -522,7 +522,7 @@ contract PendingRedeemRequestTests is GettersTestBase {
         _processPendingDeposits();
         _requestRedeem(owner1, spPrime.balanceOf(owner1));
 
-        vm.expectRevert(ISparkPrimeVault.InvalidRequestId.selector);
+        vm.expectRevert(IFTMS.InvalidRequestId.selector);
         spPrime.getPendingRedeemRequest(1);
 
         spPrime.getPendingRedeemRequest(0);
@@ -578,7 +578,7 @@ contract PendingRedeemRequestTests is GettersTestBase {
         _requestRedeem(owner2, spPrime.balanceOf(owner2));
         _requestRedeem(owner3, spPrime.balanceOf(owner3));
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.pendingRedeemRequests();
+        IFTMS.Request[] memory requests = spPrime.pendingRedeemRequests();
 
         assertEq(requests.length, 3);
 
@@ -600,7 +600,7 @@ contract PendingRedeemRequestTests is GettersTestBase {
 
         _processPendingRedeems(type(uint256).max, 2);
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.pendingRedeemRequests();
+        IFTMS.Request[] memory requests = spPrime.pendingRedeemRequests();
 
         assertEq(requests.length, 1);
 
@@ -635,7 +635,7 @@ contract PendingRedeemRequestTests is GettersTestBase {
 
         _processPendingRedeems(spPrimeSharesOfOwner1 / 4, type(uint256).max);
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.pendingRedeemRequests();
+        IFTMS.Request[] memory requests = spPrime.pendingRedeemRequests();
 
         assertEq(requests.length, 2);
 
@@ -658,7 +658,7 @@ contract PendingRedeemRequestTests is GettersTestBase {
 
         _processPendingRedeems(type(uint256).max, 1);
 
-        vm.expectRevert(ISparkPrimeVault.StartIdTooSmall.selector);
+        vm.expectRevert(IFTMS.StartIdTooSmall.selector);
         spPrime.getPendingRedeemRequests(0, 1);
 
         spPrime.getPendingRedeemRequests(1, 1);
@@ -669,7 +669,7 @@ contract PendingRedeemRequestTests is GettersTestBase {
         _processPendingDeposits();
         _requestRedeem(owner1, spPrime.balanceOf(owner1));
 
-        vm.expectRevert(ISparkPrimeVault.StartIdTooLarge.selector);
+        vm.expectRevert(IFTMS.StartIdTooLarge.selector);
         spPrime.getPendingRedeemRequests(2, 0);
 
         spPrime.getPendingRedeemRequests(1, 0);
@@ -690,7 +690,7 @@ contract PendingRedeemRequestTests is GettersTestBase {
         _requestRedeem(owner2, spPrime.balanceOf(owner2));
         _requestRedeem(owner3, spPrime.balanceOf(owner3));
 
-        ISparkPrimeVault.Request[] memory requests = spPrime.getPendingRedeemRequests(0, 3);
+        IFTMS.Request[] memory requests = spPrime.getPendingRedeemRequests(0, 3);
 
         assertEq(requests.length, 3);
 
@@ -731,7 +731,7 @@ contract SupportsInterfaceTests is GettersTestBase {
         assertEq(spPrime.supportsInterface(type(IAccessControl).interfaceId),           true);
         assertEq(spPrime.supportsInterface(type(IAccessControlEnumerable).interfaceId), true);
         assertEq(spPrime.supportsInterface(type(IERC165).interfaceId),                  true);
-        assertEq(spPrime.supportsInterface(type(ISparkPrimeVault).interfaceId),         true);
+        assertEq(spPrime.supportsInterface(type(IFTMS).interfaceId),                    true);
     }
 
 }
